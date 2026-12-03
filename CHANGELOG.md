@@ -1,6 +1,9 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [3.3.2] 3rd December 2026
+- Added `eid` to request URLs: the epoch (in milliseconds) at which the request was queued. It stays unchanged across retries and backup resends.
+
 ## [3.3.1] 24th November 2026
 - Added server-side session support for Visual Editor (auth via signed handle; save/preview via LC APIs).
 - Added debug mode for qualified campaigns.
