@@ -249,4 +249,21 @@ describe('modules/request', function () {
       expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
     })
   })
+
+  describe('saveAndFireRequest - eid', () => {
+    test('should add eid as the queue-time epoch in ms to the backed-up URL', () => {
+      mockInstanceManager.state.offline = true
+      const before = Date.now()
+
+      requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
+
+      const after = Date.now()
+      const savedUrl = mockInstanceManager.storage.backupEvent.mock.calls[0][0]
+      const eid = Number(new URL(savedUrl).searchParams.get('eid'))
+      const i = Number(new URL(savedUrl).searchParams.get('i'))
+      expect(eid).toBeGreaterThanOrEqual(before)
+      expect(eid).toBeLessThanOrEqual(after)
+      expect(Math.floor(eid / 1000)).toBe(i)
+    })
+  })
 })

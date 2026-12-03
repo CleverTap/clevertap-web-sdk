@@ -173,7 +173,11 @@ export default class RequestManager {
       return
     }
 
-    const now = getNow()
+    // Epoch in ms captured when the request is queued; persisted in the backup URL,
+    // so it stays unchanged across retries and backup resends (`r` is regenerated on backup resends).
+    // `now` (seconds, sent as `i`) is derived from the same read so both describe one instant.
+    const queuedAtMs = Date.now()
+    const now = Math.floor(queuedAtMs / 1000)
 
     // Get the next available request number that doesn't conflict with existing backups
     const nextReqN = this.#getNextAvailableReqN()
@@ -192,7 +196,7 @@ export default class RequestManager {
     }
 
     url = addToURL(url, 'rn', nextReqN)
-    const data = url + '&i=' + now + '&sn=' + this.#seqNo
+    const data = url + '&i=' + now + '&sn=' + this.#seqNo + '&eid=' + queuedAtMs
     this.#instanceManager.storage.backupEvent(data, nextReqN, this.#logger)
 
     // Mark as OUL if it's an OUL request
