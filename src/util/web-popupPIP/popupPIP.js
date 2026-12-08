@@ -10,10 +10,16 @@ import { StorageManager } from '../storage'
 import {
   PIP_ANCHOR_FLEX,
   PIP_DRAG_CONTROL_SELECTOR,
+  PIP_DRAG_THRESHOLD_PX,
   PIP_EXPAND_RUNTIME_CSS,
+  PIP_ON_TAP_CONTROLS,
+  PIP_ON_TAP_REDIRECT,
   PIP_REVEAL_FALLBACK_MS,
   PIP_TEMPLATE_ENTRANCE_ANIMATION_NAME,
-  runPipClickAction as executePipClickAction
+  getPipOnTap,
+  isPipCloseOnPageSwitch,
+  runPipClickAction as executePipClickAction,
+  subscribePipPageChange
 } from './pipPopupUtils'
 
 export class CTWebPopupPIP extends HTMLElement {
@@ -38,6 +44,7 @@ export class CTWebPopupPIP extends HTMLElement {
     _revealFallbackTimer = undefined
     _pipDragAbort = null
     _pipEntranceAnimAbort = null
+    _pipPageChangeUnsub = null
     /** @type {HTMLElement | null} */
     pipOverlay = null
     _pipDragPointerId = null
@@ -192,11 +199,10 @@ export class CTWebPopupPIP extends HTMLElement {
       return document.getElementById(WEB_POPUP_PIP_HOST_ID)
     }
 
-    closePipTemplate () {
-      if (!this.container) return
-      const campaignId = this.target.wzrk_id.split('_')[0]
+    releasePipRuntime () {
       if (this.resizeObserver) {
-        this.resizeObserver.unobserve(this.container)
+        this.resizeObserver.disconnect()
+        this.resizeObserver = null
       }
       if (this._revealFallbackTimer !== undefined) {
         clearTimeout(this._revealFallbackTimer)
@@ -210,11 +216,29 @@ export class CTWebPopupPIP extends HTMLElement {
         this._pipEntranceAnimAbort.abort()
         this._pipEntranceAnimAbort = null
       }
-      this._pipDragPointerId = null
-      const host = this.getPipHostEl()
-      if (host) {
-        host.remove()
+      if (this._pipPageChangeUnsub) {
+        this._pipPageChangeUnsub()
+        this._pipPageChangeUnsub = null
       }
+      this._pipDragPointerId = null
+    }
+
+    /** A replaced PiP must not remove the host of the PiP that replaced it, so use our own parent. */
+    removePipHost () {
+      const host = this.parentElement
+      if (host && host.id === WEB_POPUP_PIP_HOST_ID) host.remove()
+    }
+
+    disconnectedCallback () {
+      this.releasePipRuntime()
+    }
+
+    closePipTemplate () {
+      if (!this.container) return
+      const campaignId = this.target.wzrk_id.split('_')[0]
+      this.releasePipRuntime()
+      this.removePipHost()
+      this.container = null
       if (!this.target.display?.preview && campaignId != null && campaignId !== '-1') {
         const storage = this.storage || StorageManager
         if (storage._isLocalStorageSupported()) {
@@ -227,6 +251,14 @@ export class CTWebPopupPIP extends HTMLElement {
           saveCampaignObject(campaignObj, storage)
         }
       }
+    }
+
+    /** Page change is not a user close, so the campaign stays eligible on the next response. */
+    dismissPipOnPageChange () {
+      if (!this.container) return
+      this.releasePipRuntime()
+      this.removePipHost()
+      this.container = null
     }
 
     runPipClickAction (options = {}) {
@@ -330,6 +362,43 @@ export class CTWebPopupPIP extends HTMLElement {
       this.forEachVideo((el) => {
         if (!el) return
         el.style.setProperty('pointer-events', 'none', 'important')
+      })
+    }
+
+    /**
+     * `controls` keeps media inert. `redirect` runs `onClick`. `expand` grows the window
+     * and does not navigate, including on a second click.
+     */
+    setupPipOnTap () {
+      const onTap = getPipOnTap(this.getPipDisplayConfig())
+      if (onTap === PIP_ON_TAP_CONTROLS) {
+        this.disablePipMediaClickTargeting()
+        return
+      }
+      const seen = new Set()
+      this.forEachVideo((el) => {
+        if (!el || seen.has(el)) return
+        seen.add(el)
+        el.style.setProperty('pointer-events', 'auto', 'important')
+        el.addEventListener('click', (e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          if (onTap === PIP_ON_TAP_REDIRECT) {
+            this.runPipClickAction()
+            return
+          }
+          this.setPipExpanded(true)
+        })
+      })
+    }
+
+    setupPipPageSwitch () {
+      if (!isPipCloseOnPageSwitch(this.getPipDisplayConfig())) return
+      if (this._pipPageChangeUnsub) {
+        this._pipPageChangeUnsub()
+      }
+      this._pipPageChangeUnsub = subscribePipPageChange(() => {
+        this.dismissPipOnPageChange()
       })
     }
 
@@ -529,6 +598,28 @@ export class CTWebPopupPIP extends HTMLElement {
 
       let dragOffsetX = 0
       let dragOffsetY = 0
+      let pressStartX = 0
+      let pressStartY = 0
+      let dragging = false
+
+      const startDrag = (e) => {
+        const r = this.container.getBoundingClientRect()
+        try {
+          this.container.setPointerCapture(e.pointerId)
+        } catch (_err) {
+          this._pipDragPointerId = null
+          return false
+        }
+        dragOffsetX = pressStartX - r.left
+        dragOffsetY = pressStartY - r.top
+        this.container.style.position = 'fixed'
+        this.container.style.left = `${r.left}px`
+        this.container.style.top = `${r.top}px`
+        this.container.style.right = 'auto'
+        this.container.style.bottom = 'auto'
+        this.container.style.margin = '0'
+        return true
+      }
 
       const onPointerDown = (e) => {
         if (this._pipExpanded) return
@@ -536,27 +627,20 @@ export class CTWebPopupPIP extends HTMLElement {
         if (e.target.closest(PIP_DRAG_CONTROL_SELECTOR)) return
 
         this._pipDragPointerId = e.pointerId
-        const r = this.container.getBoundingClientRect()
-        dragOffsetX = e.clientX - r.left
-        dragOffsetY = e.clientY - r.top
-        try {
-          this.container.setPointerCapture(e.pointerId)
-        } catch (_err) {
-          this._pipDragPointerId = null
-          return
-        }
-
-        this.container.style.position = 'fixed'
-        this.container.style.left = `${r.left}px`
-        this.container.style.top = `${r.top}px`
-        this.container.style.right = 'auto'
-        this.container.style.bottom = 'auto'
-        this.container.style.margin = '0'
+        pressStartX = e.clientX
+        pressStartY = e.clientY
+        dragging = false
       }
 
       const onPointerMove = (e) => {
         if (this._pipDragPointerId == null || e.pointerId !== this._pipDragPointerId) {
           return
+        }
+        if (!dragging) {
+          const moved = Math.hypot(e.clientX - pressStartX, e.clientY - pressStartY)
+          if (moved < PIP_DRAG_THRESHOLD_PX) return
+          if (!startDrag(e)) return
+          dragging = true
         }
         let left = e.clientX - dragOffsetX
         let top = e.clientY - dragOffsetY
@@ -572,10 +656,12 @@ export class CTWebPopupPIP extends HTMLElement {
         if (this._pipDragPointerId == null || e.pointerId !== this._pipDragPointerId) {
           return
         }
+        this._pipDragPointerId = null
+        if (!dragging) return
+        dragging = false
         try {
           this.container.releasePointerCapture(e.pointerId)
         } catch (_err) {}
-        this._pipDragPointerId = null
         this.snapPipContainerToAnchor()
       }
 
@@ -617,7 +703,7 @@ export class CTWebPopupPIP extends HTMLElement {
       this.container.style.setProperty('visibility', 'hidden')
 
       this.injectPipControlIcons()
-      this.disablePipMediaClickTargeting()
+      this.setupPipOnTap()
       this.bindPipEntranceAnimationReinject()
 
       const tryReveal = () => this.revealPIPContent(false)
@@ -647,6 +733,7 @@ export class CTWebPopupPIP extends HTMLElement {
       this.setupPipExpandCollapse()
       this.setupPipOpenNewTab()
       this.setupPipDrag()
+      this.setupPipPageSwitch()
     }
 
     handleResize (popup, container) {
