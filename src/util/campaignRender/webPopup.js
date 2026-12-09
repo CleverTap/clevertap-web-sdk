@@ -1,7 +1,7 @@
 import { invokeExternalJs } from './utilities'
 import { closeIframe } from '../clevertap'
 import { ACTION_TYPES, WEB_POPUP_PREVIEW, WEB_POPUP_PIP_HOST_ID } from '../constants'
-import { WVE_URL_ORIGIN } from '../../modules/visualBuilder/builder_constants'
+import { isAllowedMessageOrigin, postMessageToAllowedOrigins } from '../../modules/visualBuilder/dashboardOrigins'
 import { Logger } from '../../modules/logger'
 import { CampaignContext } from '../campaignHouseKeeping/campaignContext'
 
@@ -202,7 +202,7 @@ const setupIframeEventListeners = (iframe, targetingMsgJson, divId, _session, _l
 // Utility: Setup postMessage listener as fallback
 const setupPostMessageListener = (targetingMsgJson, divId, _session, _logger) => {
   const messageHandler = (event) => {
-    if (!event.origin.endsWith(WVE_URL_ORIGIN.CLEVERTAP)) {
+    if (!isAllowedMessageOrigin(event.origin)) {
       return
     }
     if (event.data?.type === 'CT_custom_event') {
@@ -216,10 +216,7 @@ const setupPostMessageListener = (targetingMsgJson, divId, _session, _logger) =>
 }
 
 function handleWebPopupPreviewPostMessageEvent (event) {
-  if (
-    !event.origin.endsWith(WVE_URL_ORIGIN.CLEVERTAP) &&
-    !event.origin.endsWith(window.location.origin)
-  ) {
+  if (!isAllowedMessageOrigin(event.origin, { allowSelf: true })) {
     return
   }
   const logger = Logger.getInstance()
@@ -241,11 +238,10 @@ export const checkWebPopupPreview = () => {
   const ctType = searchParams.get('ctActionMode')
   if (ctType) {
     const parentWindow = window.opener
-    const referrer = new URL(document.referrer)
     switch (ctType) {
       case WEB_POPUP_PREVIEW:
         if (parentWindow) {
-          parentWindow.postMessage('ready', referrer.origin)
+          postMessageToAllowedOrigins(parentWindow, 'ready', { allowSelf: true })
           const eventHandler = (event) => handleWebPopupPreviewPostMessageEvent(event)
           window.addEventListener('message', eventHandler, false)
         }
