@@ -30,7 +30,4 @@ export const WVE_EDITOR = {
   BRIDGE_KEY: '__CT_VISUAL_EDITOR_V2__'
 }
 
-export const WVE_URL_ORIGIN = {
-  CLEVERTAP: 'dashboard.clevertap.com',
-  LOCAL: 'localhost'
-}
+// Allowed postMessage origins live in ./dashboardOrigins.js

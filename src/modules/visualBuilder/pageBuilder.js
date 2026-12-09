@@ -1,4 +1,5 @@
-import { CSS_PATH, OVERLAY_PATH, WVE_CLASS, WVE_EDITOR, WVE_QUERY_PARAMS, WVE_URL_ORIGIN } from './builder_constants'
+import { CSS_PATH, OVERLAY_PATH, WVE_CLASS, WVE_EDITOR, WVE_QUERY_PARAMS } from './builder_constants'
+import { isAllowedMessageOrigin, postMessageToAllowedOrigins } from './dashboardOrigins'
 import { updateFormData, updateElementCSS } from './dataUpdate'
 import { addScriptTo } from '../../util/campaignRender/utilities'
 import { $ct } from '../../util/storage'
@@ -7,21 +8,31 @@ import { startServerSessionBuilder, startServerSessionPreview } from './serverSe
 
 let logger = null
 
+const LEGACY_MODES = [WVE_QUERY_PARAMS.BUILDER, WVE_QUERY_PARAMS.PREVIEW, WVE_QUERY_PARAMS.SDK_CHECK]
+
 /**
  * Entry for Visual Editor URL modes. Legacy modes (`ctBuilder` / `ctBuilderPreview` /
  * `ctBuilderSDKCheck`) keep window.opener + postMessage. Server-session modes
  * (`ctBuilderV2` / `ctPreviewV2`) talk to LC instead — both paths stay supported during rollout.
  *
+ * Legacy modes post only to CleverTap dashboard origins (plus the page's own origin for
+ * preview, which the Visual Editor on the client's site can open), never to '*'.
+ *
  * @param _logger logger instance
  * @param account Account instance (or legacy accountId string for SDK_CHECK)
+ * @param options.disableLegacyModes ignore `ctBuilder` / `ctBuilderPreview` / `ctBuilderSDKCheck`
  */
-export const handleActionMode = (_logger, account) => {
+export const handleActionMode = (_logger, account, { disableLegacyModes = false } = {}) => {
   const searchParams = new URLSearchParams(window.location.search)
   const ctType = searchParams.get('ctActionMode')
   logger = _logger
   const accountId = typeof account === 'string' ? account : account?.id
 
   if (ctType) {
+    if (disableLegacyModes && LEGACY_MODES.includes(ctType)) {
+      logger.debug(`Visual Editor legacy mode ${ctType} is disabled`)
+      return
+    }
     const parentWindow = window.opener
     switch (ctType) {
       case WVE_QUERY_PARAMS.BUILDER_V2:
@@ -48,28 +59,30 @@ export const handleActionMode = (_logger, account) => {
         logger.debug('open in visual builder mode')
         window.addEventListener('message', handleMessageEvent, false)
         if (parentWindow) {
-          parentWindow.postMessage({ message: 'builder', originUrl: window.location.href }, '*')
+          postMessageToAllowedOrigins(parentWindow, { message: 'builder', originUrl: window.location.href })
         }
         break
       case WVE_QUERY_PARAMS.PREVIEW:
         logger.debug('preview of visual editor')
         window.addEventListener('message', handleMessageEvent, false)
         if (parentWindow) {
-          parentWindow.postMessage({ message: 'preview', originUrl: window.location.href }, '*')
+          postMessageToAllowedOrigins(
+            parentWindow,
+            { message: 'preview', originUrl: window.location.href },
+            { allowSelf: true }
+          )
         }
         break
       case WVE_QUERY_PARAMS.SDK_CHECK:
         if (parentWindow) {
           logger.debug('SDK version check')
           const sdkVersion = '$$PACKAGE_VERSION$$'
-          parentWindow.postMessage({
+          postMessageToAllowedOrigins(parentWindow, {
             message: 'SDKVersion',
             accountId,
             originUrl: window.location.href,
             sdkVersion
-          },
-          '*'
-          )
+          })
         }
         break
       default:
@@ -79,16 +92,13 @@ export const handleActionMode = (_logger, account) => {
   }
 }
 
-const handleMessageEvent = (event) => {
+export const handleMessageEvent = (event) => {
   if (event.data && isValidUrl(event.data.originUrl)) {
     // Visual Editor is opened from only dashboard, while preview can be opened from both dashboard & Visual Editor
     // therefore adding check for self origin
     // Visual Editor can only be opened in their domain not inside dashboard
 
-    if (
-      !event.origin.endsWith(WVE_URL_ORIGIN.CLEVERTAP) &&
-      !event.origin.endsWith(window.location.origin)
-    ) {
+    if (!isAllowedMessageOrigin(event.origin, { allowSelf: true })) {
       return
     }
   } else {

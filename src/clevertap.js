@@ -151,6 +151,7 @@ export default class CleverTap {
   #storageBound = false
   // enableTVControls value from the constructor config; written once storage is bound (npm flow)
   #tvControlsConfig
+  #disableLegacyVisualEditor = false
   #onloadcalled
   #device
   #session
@@ -383,6 +384,8 @@ export default class CleverTap {
     // Reset the TV controls flag to the constructor config on every load. In the npm flow storage
     // is not bound yet, so the value is written in #bindStorageToAccount instead.
     this.#tvControlsConfig = !!clevertap.config?.enableTVControls
+    // Script-tag integrations pass init options on clevertap.config
+    this.#disableLegacyVisualEditor = !!clevertap.config?.disableLegacyVisualEditor
     if (this.#storageBound) {
       this.#instanceManager.storage.saveToLSorCookie(ENABLE_TV_CONTROLS, this.#tvControlsConfig)
     }
@@ -978,7 +981,8 @@ export default class CleverTap {
     customId: null,
     isolateSubdomain: false,
     enableTVControls: false,
-    domainSpecification: null
+    domainSpecification: null,
+    disableLegacyVisualEditor: false
   }) {
     // Bind storage to the account before anything is read or written
     this.#bindStorageToAccount(this.#account.id || accountId)
@@ -1055,7 +1059,9 @@ export default class CleverTap {
     if (token) {
       this.#account.token = token
     }
-    handleActionMode(this.#logger, this.#account)
+    handleActionMode(this.#logger, this.#account, {
+      disableLegacyModes: this.#disableLegacyVisualEditor || !!config?.disableLegacyVisualEditor
+    })
     checkCustomHtmlNativeDisplayPreview(this.#logger)
     checkWebPopupPreview()
     this.#session.cookieName = SCOOKIE_PREFIX + '_' + this.#account.id
