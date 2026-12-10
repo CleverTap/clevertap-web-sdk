@@ -41,7 +41,7 @@ export default class RequestManager {
  * @param {boolean} oulOnly - If true, process only OUL requests. If false, process all backup requests.
  */
   processBackupEvents (oulOnly = false) {
-    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME)
+    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupMap === 'undefined' || backupMap === null) {
       return
     }
@@ -226,7 +226,7 @@ export default class RequestManager {
 
   #getNextAvailableReqN () {
     // Read existing backup data to check for conflicts
-    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME)
+    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
 
     // Use the global counter to ensure unique request numbers across all instances.
     // This prevents JSONP _apiMap collisions where two instances both use rn=1.

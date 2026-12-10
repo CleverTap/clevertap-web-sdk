@@ -1117,12 +1117,9 @@ export default class CleverTap {
     initDiscardedEventsFromStorage(this.#instanceManager.storage, this.#instanceManager.state)
     this.#processOldValues()
     this.pageChanged()
-    const backupInterval = setInterval(() => {
-      if (this.#device.gcookie) {
-        clearInterval(backupInterval)
-        this.#request.processBackupEvents()
-      }
-    }, 3000)
+    if (this.#device.gcookie) {
+      this.#request.processBackupEvents()
+    }
     if (this.#isSpa) {
       // listen to click on the document and check if URL has changed.
       document.addEventListener('click', this.#boundCheckPageChanged)
