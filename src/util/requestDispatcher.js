@@ -15,7 +15,7 @@ export default class RequestDispatcher {
     this.minDelayFrequency = 0
     this.api = null // Set by RequestManager after CleverTapAPI is created
     this._abortControllers = new Map()
-    this._broadcastChannel = this.#setupBroadcastChannel()
+    this._broadcastChannel = null
     this._unloadHandler = () => this.cancelAll()
     window.addEventListener('beforeunload', this._unloadHandler)
   }
@@ -27,8 +27,11 @@ export default class RequestDispatcher {
     this._abortControllers.clear()
   }
 
-  #setupBroadcastChannel () {
-    if (typeof BroadcastChannel === 'undefined') {
+  #getBroadcastChannel () {
+    if (this._broadcastChannel) {
+      return this._broadcastChannel
+    }
+    if (typeof BroadcastChannel === 'undefined' || !this.account.id) {
       return null
     }
     const channel = new BroadcastChannel('CT_REQ_' + this.account.id)
@@ -38,6 +41,7 @@ export default class RequestDispatcher {
         this.abortRequest(event.data.rn)
       }
     }
+    this._broadcastChannel = channel
     return channel
   }
 
@@ -52,8 +56,9 @@ export default class RequestDispatcher {
   }
 
   #broadcastAbort (rn) {
-    if (this._broadcastChannel && rn) {
-      this._broadcastChannel.postMessage({ type: 'ABORT', rn: String(rn) })
+    const channel = this.#getBroadcastChannel()
+    if (channel && rn) {
+      channel.postMessage({ type: 'ABORT', rn: String(rn) })
     }
   }
 
@@ -365,6 +370,7 @@ export default class RequestDispatcher {
   }
 
   handleFetchResponse (encryptedUrl, originalUrl, retryCount = 0) {
+    this.#getBroadcastChannel()
     const rn = getURLParam(encryptedUrl, 'rn')
     const abortController = new AbortController()
 

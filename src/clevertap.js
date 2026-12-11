@@ -1116,9 +1116,10 @@ export default class CleverTap {
 
     initDiscardedEventsFromStorage(this.#instanceManager.storage, this.#instanceManager.state)
     this.#processOldValues()
+    const preExistingBackupKeys = this.#request.getBackupKeys()
     this.pageChanged()
     if (this.#device.gcookie) {
-      this.#request.processBackupEvents()
+      this.#request.processBackupEvents(false, preExistingBackupKeys)
     }
     if (this.#isSpa) {
       // listen to click on the document and check if URL has changed.

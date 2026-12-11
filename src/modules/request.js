@@ -40,7 +40,12 @@ export default class RequestManager {
  * Unified backup processing method
  * @param {boolean} oulOnly - If true, process only OUL requests. If false, process all backup requests.
  */
-  processBackupEvents (oulOnly = false) {
+  getBackupKeys () {
+    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
+    return backupMap ? Object.keys(backupMap) : []
+  }
+
+  processBackupEvents (oulOnly = false, allowedKeys = null) {
     const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupMap === 'undefined' || backupMap === null) {
       return
@@ -64,6 +69,10 @@ export default class RequestManager {
         const backupEvent = backupMap[idx]
 
         if (typeof backupEvent.fired !== 'undefined') {
+          continue
+        }
+
+        if (allowedKeys && !allowedKeys.includes(idx)) {
           continue
         }
 
