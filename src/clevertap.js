@@ -1115,8 +1115,8 @@ export default class CleverTap {
     }
 
     initDiscardedEventsFromStorage(this.#instanceManager.storage, this.#instanceManager.state)
-    this.#processOldValues()
     const preExistingBackupKeys = this.#request.getBackupKeys()
+    this.#processOldValues()
     this.pageChanged()
     if (this.#device.gcookie) {
       this.#request.processBackupEvents(false, preExistingBackupKeys)
@@ -1391,6 +1391,7 @@ export default class CleverTap {
     // Check if the offline state is changing from true to false
     // If offline is being disabled (arg is false), process any cached events
     if (this.#instanceManager.state.offline !== arg && !arg) {
+      this.#request.processedBackup = false
       this.#request.processBackupEvents()
     }
     this.#instanceManager.state.offline = arg
