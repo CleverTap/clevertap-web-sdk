@@ -14,7 +14,54 @@ export default class RequestDispatcher {
     this.networkRetryCount = 0
     this.minDelayFrequency = 0
     this.api = null // Set by RequestManager after CleverTapAPI is created
+    this._abortControllers = new Map()
+    this._broadcastChannel = null
+    this._unloadHandler = () => this.cancelAll()
+    window.addEventListener('beforeunload', this._unloadHandler)
   }
+
+  cancelAll () {
+    this._abortControllers.forEach(controller => {
+      try { controller.abort() } catch (e) { /* ignore */ }
+    })
+    this._abortControllers.clear()
+  }
+
+  #getBroadcastChannel () {
+    if (this._broadcastChannel) {
+      return this._broadcastChannel
+    }
+    if (typeof BroadcastChannel === 'undefined' || !this.account.id) {
+      return null
+    }
+    const channel = new BroadcastChannel('CT_REQ_' + this.account.id)
+    channel.onmessage = (event) => {
+      if (event.data?.type === 'ABORT' && this._abortControllers.has(String(event.data.rn))) {
+        this.logger.debug('Abort received from another tab for rn=' + event.data.rn)
+        this.abortRequest(event.data.rn)
+      }
+    }
+    this._broadcastChannel = channel
+    return channel
+  }
+
+  abortRequest (rn) {
+    const key = String(rn)
+    const controller = this._abortControllers.get(key)
+    if (controller) {
+      controller.abort()
+      this._abortControllers.delete(key)
+      this.logger.debug('Aborted duplicate request rn=' + key)
+    }
+  }
+
+  #broadcastAbort (rn) {
+    const channel = this.#getBroadcastChannel()
+    if (channel && rn) {
+      channel.postMessage({ type: 'ABORT', rn: String(rn) })
+    }
+  }
+
 
   // Read transport flags from instanceManager at request time so late
   // configuration in init() (lines 968-975) is always honoured.
@@ -323,12 +370,21 @@ export default class RequestDispatcher {
   }
 
   handleFetchResponse (encryptedUrl, originalUrl, retryCount = 0) {
+    this.#getBroadcastChannel()
+    const rn = getURLParam(encryptedUrl, 'rn')
+    const abortController = new AbortController()
+
+    if (rn) {
+      this._abortControllers.set(String(rn), abortController)
+    }
+
     const fetchOptions = {
       method: 'GET',
       headers: {
         Accept: 'application/json',
         'X-CleverTap-Encryption-Enabled': 'true'
-      }
+      },
+      signal: abortController.signal
     }
 
     return fetch(encryptedUrl, fetchOptions)
@@ -440,9 +496,14 @@ export default class RequestDispatcher {
         if (wpe) {
           this.api.enableWebPush(wpe.enabled, wpe.key)
         }
+        this.#broadcastAbort(rn)
         this.logger.debug('req snt -> url: ' + encryptedUrl)
       })
       .catch((error) => {
+        if (error.name === 'AbortError') {
+          this.logger.debug('Request aborted rn=' + rn + ': ' + encryptedUrl)
+          return
+        }
         if (error.message) {
           if (error.message.includes('EIT decryption failed')) {
             this.logger.error('EIT decryption failed', error)
@@ -455,6 +516,11 @@ export default class RequestDispatcher {
           }
         }
         this.logger.error('Fetch error:', error)
+      })
+      .finally(() => {
+        if (rn) {
+          this._abortControllers.delete(String(rn))
+        }
       })
   }
 

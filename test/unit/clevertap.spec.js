@@ -53,6 +53,7 @@ describe('clevertap.js', function () {
     }
     mockRequestObject = {
       processBackupEvents: jest.fn(),
+      getBackupKeys: jest.fn().mockReturnValue([]),
       addSystemDataToObject: jest.fn((data) => data),
       addFlags: jest.fn(),
       saveAndFireRequest: jest.fn()
