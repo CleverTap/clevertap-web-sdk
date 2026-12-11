@@ -1115,14 +1115,12 @@ export default class CleverTap {
     }
 
     initDiscardedEventsFromStorage(this.#instanceManager.storage, this.#instanceManager.state)
+    const preExistingBackupKeys = this.#request.getBackupKeys()
     this.#processOldValues()
     this.pageChanged()
-    const backupInterval = setInterval(() => {
-      if (this.#device.gcookie) {
-        clearInterval(backupInterval)
-        this.#request.processBackupEvents()
-      }
-    }, 3000)
+    if (this.#device.gcookie) {
+      this.#request.processBackupEvents(false, preExistingBackupKeys)
+    }
     if (this.#isSpa) {
       // listen to click on the document and check if URL has changed.
       document.addEventListener('click', this.#boundCheckPageChanged)
@@ -1393,6 +1391,7 @@ export default class CleverTap {
     // Check if the offline state is changing from true to false
     // If offline is being disabled (arg is false), process any cached events
     if (this.#instanceManager.state.offline !== arg && !arg) {
+      this.#request.processedBackup = false
       this.#request.processBackupEvents()
     }
     this.#instanceManager.state.offline = arg
