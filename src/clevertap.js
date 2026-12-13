@@ -1109,6 +1109,10 @@ export default class CleverTap {
       } catch (e) {}
     }
 
+    // Snapshot backup keys before privacy.push/processOldValues/pageChanged add new entries,
+    // so the replay pass only dispatches entries that existed before this init.
+    const preExistingBackupKeys = this.#request.getBackupKeys()
+
     this.#instanceManager.state.isPrivacyArrPushed = true
     if (this.#instanceManager.state.privacyArray.length > 0) {
       this.privacy.push(this.#instanceManager.state.privacyArray)
@@ -1117,12 +1121,9 @@ export default class CleverTap {
     initDiscardedEventsFromStorage(this.#instanceManager.storage, this.#instanceManager.state)
     this.#processOldValues()
     this.pageChanged()
-    const backupInterval = setInterval(() => {
-      if (this.#device.gcookie) {
-        clearInterval(backupInterval)
-        this.#request.processBackupEvents()
-      }
-    }, 3000)
+    if (this.#device.gcookie) {
+      this.#request.processBackupEvents(false, preExistingBackupKeys)
+    }
     if (this.#isSpa) {
       // listen to click on the document and check if URL has changed.
       document.addEventListener('click', this.#boundCheckPageChanged)
