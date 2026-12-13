@@ -14,6 +14,7 @@ export default class RequestDispatcher {
     this.networkRetryCount = 0
     this.minDelayFrequency = 0
     this.api = null // Set by RequestManager after CleverTapAPI is created
+    this.onRequestFailed = null // Set by RequestManager to release dispatch tracking
     this._abortControllers = new Map()
     this._broadcastChannel = null
   }
@@ -509,7 +510,7 @@ export default class RequestDispatcher {
             this.logger.debug('Clearing blockRequest after bootstrap request was aborted')
             this.instanceManager.state.blockRequest = false
           }
-          if (this.instanceManager.isOULInProgress) {
+          if (this.instanceManager.isOULInProgress && parseInt(rn) === this.instanceManager.oulReqN) {
             // Another tab completed this OUL request — its response wrote the
             // gcookie to shared storage. Pick it up so this tab has identity
             // before clearing the flag that gates event dispatch.
@@ -534,6 +535,9 @@ export default class RequestDispatcher {
           }
         }
         this.logger.error('Fetch error:', error)
+        if (rn && this.onRequestFailed) {
+          this.onRequestFailed(rn)
+        }
       })
       .finally(() => {
         if (abortKey && abortController) {

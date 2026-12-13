@@ -35,6 +35,9 @@ export default class RequestManager {
     this.#instanceManager = instanceManager
 
     this.dispatcher = new RequestDispatcher({ logger, device, account, instanceManager })
+    this.dispatcher.onRequestFailed = (rn) => {
+      this.#dispatchedKeys.delete(String(rn))
+    }
   }
 
   /**
