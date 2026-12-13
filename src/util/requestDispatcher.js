@@ -40,9 +40,11 @@ export default class RequestDispatcher {
   }
 
   abortRequest (key) {
-    const controller = this._abortControllers.get(key)
-    if (controller) {
-      controller.abort()
+    const controllers = this._abortControllers.get(key)
+    if (controllers && controllers.size > 0) {
+      for (const ctrl of controllers) {
+        ctrl.abort()
+      }
       this._abortControllers.delete(key)
       this.logger.debug('Aborted duplicate request key=' + key)
     }
@@ -367,10 +369,14 @@ export default class RequestDispatcher {
     const rn = getURLParam(encryptedUrl, 'rn')
     const i = getURLParam(encryptedUrl, 'i')
     const abortKey = rn && i ? rn + '_' + i : null
-    const abortController = new AbortController()
+    const hasAbortController = typeof AbortController !== 'undefined'
+    const abortController = hasAbortController ? new AbortController() : null
 
-    if (abortKey) {
-      this._abortControllers.set(abortKey, abortController)
+    if (abortKey && abortController) {
+      if (!this._abortControllers.has(abortKey)) {
+        this._abortControllers.set(abortKey, new Set())
+      }
+      this._abortControllers.get(abortKey).add(abortController)
     }
 
     const fetchOptions = {
@@ -378,8 +384,10 @@ export default class RequestDispatcher {
       headers: {
         Accept: 'application/json',
         'X-CleverTap-Encryption-Enabled': 'true'
-      },
-      signal: abortController.signal
+      }
+    }
+    if (abortController) {
+      fetchOptions.signal = abortController.signal
     }
 
     return fetch(encryptedUrl, fetchOptions)
@@ -497,6 +505,21 @@ export default class RequestDispatcher {
       .catch((error) => {
         if (error.name === 'AbortError') {
           this.logger.debug('Request aborted key=' + abortKey + ': ' + encryptedUrl)
+          if (this.instanceManager.state.blockRequest && !isValueValid(this.device.gcookie)) {
+            this.logger.debug('Clearing blockRequest after bootstrap request was aborted')
+            this.instanceManager.state.blockRequest = false
+          }
+          if (this.instanceManager.isOULInProgress) {
+            // Another tab completed this OUL request — its response wrote the
+            // gcookie to shared storage. Pick it up so this tab has identity
+            // before clearing the flag that gates event dispatch.
+            this.device.refreshGuid()
+            if (isValueValid(this.device.gcookie)) {
+              this.instanceManager.state.blockRequest = false
+            }
+            this.logger.debug('Clearing isOULInProgress after OUL request was aborted')
+            this.instanceManager.isOULInProgress = false
+          }
           return
         }
         if (error.message) {
@@ -513,8 +536,14 @@ export default class RequestDispatcher {
         this.logger.error('Fetch error:', error)
       })
       .finally(() => {
-        if (abortKey) {
-          this._abortControllers.delete(abortKey)
+        if (abortKey && abortController) {
+          const controllers = this._abortControllers.get(abortKey)
+          if (controllers) {
+            controllers.delete(abortController)
+            if (controllers.size === 0) {
+              this._abortControllers.delete(abortKey)
+            }
+          }
         }
       })
   }

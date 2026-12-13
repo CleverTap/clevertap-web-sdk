@@ -23,7 +23,8 @@ export default class RequestManager {
   #seqNo = 0
   #requestTime = 0
   processingBackup = false
-  processedBackup = false
+  // Per-entry tracking of which backup keys have been dispatched in this page load
+  #dispatchedKeys = new Set()
 
   constructor ({ logger, account, device, session, isPersonalisationActive, instanceManager }) {
     this.#logger = logger
@@ -51,8 +52,8 @@ export default class RequestManager {
       return
     }
 
-    if (this.processingBackup || this.processedBackup) {
-      this.#logger.debug('Backup processing already in progress or completed..')
+    if (this.processingBackup) {
+      this.#logger.debug('Backup processing already in progress')
       return
     }
 
@@ -68,7 +69,7 @@ export default class RequestManager {
       if (backupMap.hasOwnProperty(idx)) {
         const backupEvent = backupMap[idx]
 
-        if (typeof backupEvent.fired !== 'undefined') {
+        if (this.#dispatchedKeys.has(idx)) {
           continue
         }
 
@@ -94,6 +95,7 @@ export default class RequestManager {
             if (window.$WZRK_WR && window.$WZRK_WR._apiMap && this.dispatcher && this.dispatcher.api) {
               window.$WZRK_WR._apiMap[parseInt(idx)] = this.dispatcher.api
             }
+            this.#dispatchedKeys.add(idx)
             this.dispatcher.fireRequest(requestUrl)
           } else {
             this.#logger.error('Backup event is malformed.. removing from backup', backupEvent)
@@ -104,7 +106,6 @@ export default class RequestManager {
     }
     this.#instanceManager.storage.saveToLSorCookie(LCOOKIE_NAME, backupMap)
     this.processingBackup = false
-    this.processedBackup = true
   }
 
   addSystemDataToObject (dataObject, ignoreTrim) {
@@ -227,6 +228,7 @@ export default class RequestManager {
       if (sendOULFlag) {
         this.#instanceManager.oulReqN = nextReqN
       }
+      this.#dispatchedKeys.add(String(nextReqN))
       this.dispatcher.fireRequest(data, false, sendOULFlag, evtName)
     } else {
       this.#logger.debug(`Not fired due to override - ${this.#instanceManager.state.blockRequest} or clearCookie - ${this.#clearCookie} or OUL request in progress - ${this.#instanceManager.isOULInProgress}`)
