@@ -154,14 +154,16 @@ describe('modules/request', function () {
       expect(requestManager.processingBackup).toBe(true) // left untouched, previous run still owns it
     })
 
-    test('should skip processing when backup events are already processed', () => {
-      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({ 1: { q: 'foo=bar', ts: freshTs() } })
-      requestManager.processedBackup = true
+    test('should skip already-dispatched entries on subsequent calls', () => {
+      const backupMap = { 1: { q: 'foo=bar', ts: freshTs() }, 2: { q: 'baz=qux', ts: freshTs() } }
+      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue(backupMap)
 
       requestManager.processBackupEvents()
+      expect(mockDispatcher.fireRequest).toHaveBeenCalledTimes(2)
 
+      mockDispatcher.fireRequest.mockClear()
+      requestManager.processBackupEvents()
       expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
-      expect(requestManager.processedBackup).toBe(true)
     })
 
     test('should fire backup events that have a valid query string and clear the in-progress flag', () => {
