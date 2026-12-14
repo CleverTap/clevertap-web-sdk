@@ -1,6 +1,6 @@
 /**
- * Origins that may talk to the SDK over window.postMessage in the Visual Editor and
- * campaign preview modes (`ctActionMode=...`).
+ * Origins that may talk to the SDK over window.postMessage in the campaign preview modes
+ * (`ctActionMode=ctCustomHtmlPreview` / `ctWebPopupPreview`) and the web popup iframe fallback.
  *
  * Outgoing messages must never use '*': the page's full URL would go to whichever site
  * opened it. postMessage needs an exact target origin, and the opener's origin can't be
@@ -15,7 +15,10 @@ const DASHBOARD_REGIONS = ['eu1', 'us1', 'in1', 'sg1', 'aps3', 'mec1', 'sk1']
 const STAGING_DASHBOARD_COUNT = 32
 
 const buildDashboardOrigins = () => {
-  const origins = DASHBOARD_REGIONS.map((region) => `https://${region}.${DASHBOARD_HOST}`)
+  const origins = [
+    `https://${DASHBOARD_HOST}`,
+    ...DASHBOARD_REGIONS.map((region) => `https://${region}.${DASHBOARD_HOST}`)
+  ]
   for (let i = 1; i <= STAGING_DASHBOARD_COUNT; i++) {
     origins.push(`https://sk1-dashboard-staging-${i}.${DASHBOARD_HOST}`)
   }
@@ -46,13 +49,14 @@ export const isDashboardOrigin = (origin) => {
  * Whether a message from `origin` may be acted on.
  * @param {string} origin - event.origin
  * @param {{ allowSelf?: boolean }} options - allowSelf: also accept the page's own origin
- *   (preview opened from the Visual Editor running on the client's site)
+ *   (web popup preview can be opened from the client's own site)
  */
 export const isAllowedMessageOrigin = (origin, { allowSelf = false } = {}) => {
   if (isDashboardOrigin(origin)) {
     return true
   }
-  return allowSelf && origin === window.location.origin
+  // An opaque page origin ('null') would match every sandboxed or srcdoc frame
+  return allowSelf && origin !== 'null' && origin === window.location.origin
 }
 
 /**
@@ -65,7 +69,8 @@ export const postMessageToAllowedOrigins = (targetWindow, message, { allowSelf =
   if (!targetWindow || typeof targetWindow.postMessage !== 'function') {
     return
   }
-  const targets = allowSelf ? [...DASHBOARD_ORIGINS, window.location.origin] : DASHBOARD_ORIGINS
+  const selfOrigin = window.location.origin
+  const targets = allowSelf && selfOrigin !== 'null' ? [...DASHBOARD_ORIGINS, selfOrigin] : DASHBOARD_ORIGINS
   targets.forEach((origin) => {
     try {
       targetWindow.postMessage(message, origin)

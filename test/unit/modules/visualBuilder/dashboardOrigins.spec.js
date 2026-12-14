@@ -7,6 +7,10 @@ import {
 
 describe('visualBuilder/dashboardOrigins', () => {
   describe('DASHBOARD_ORIGINS', () => {
+    test('lists the bare dashboard host', () => {
+      expect(DASHBOARD_ORIGINS).toContain('https://dashboard.clevertap.com')
+    })
+
     test('lists every production region', () => {
       ['eu1', 'us1', 'in1', 'sg1', 'aps3', 'mec1', 'sk1'].forEach((region) => {
         expect(DASHBOARD_ORIGINS).toContain(`https://${region}.dashboard.clevertap.com`)
@@ -68,6 +72,21 @@ describe('visualBuilder/dashboardOrigins', () => {
     test('rejects the page origin unless allowSelf is set', () => {
       expect(isAllowedMessageOrigin(window.location.origin)).toBe(false)
       expect(isAllowedMessageOrigin(window.location.origin, { allowSelf: true })).toBe(true)
+    })
+
+    test('never treats an opaque (null) origin as the page origin', () => {
+      const descriptor = Object.getOwnPropertyDescriptor(window, 'location')
+      delete window.location
+      window.location = { origin: 'null' }
+      try {
+        expect(isAllowedMessageOrigin('null', { allowSelf: true })).toBe(false)
+
+        const target = { postMessage: jest.fn() }
+        postMessageToAllowedOrigins(target, 'ready', { allowSelf: true })
+        expect(target.postMessage.mock.calls.map((c) => c[1])).toEqual([...DASHBOARD_ORIGINS])
+      } finally {
+        Object.defineProperty(window, 'location', descriptor)
+      }
     })
 
     test('allowSelf only matches the exact page origin', () => {

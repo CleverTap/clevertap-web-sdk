@@ -1,5 +1,4 @@
 import { CSS_PATH, OVERLAY_PATH, WVE_CLASS, WVE_EDITOR, WVE_QUERY_PARAMS } from './builder_constants'
-import { isAllowedMessageOrigin, postMessageToAllowedOrigins } from './dashboardOrigins'
 import { updateFormData, updateElementCSS } from './dataUpdate'
 import { addScriptTo } from '../../util/campaignRender/utilities'
 import { $ct } from '../../util/storage'
@@ -8,115 +7,51 @@ import { startServerSessionBuilder, startServerSessionPreview } from './serverSe
 
 let logger = null
 
-const LEGACY_MODES = [WVE_QUERY_PARAMS.BUILDER, WVE_QUERY_PARAMS.PREVIEW, WVE_QUERY_PARAMS.SDK_CHECK]
-
 /**
- * Entry for Visual Editor URL modes. Legacy modes (`ctBuilder` / `ctBuilderPreview` /
- * `ctBuilderSDKCheck`) keep window.opener + postMessage. Server-session modes
- * (`ctBuilderV2` / `ctPreviewV2`) talk to LC instead — both paths stay supported during rollout.
- *
- * Legacy modes post only to CleverTap dashboard origins (plus the page's own origin for
- * preview, which the Visual Editor on the client's site can open), never to '*'.
+ * Entry for Visual Editor URL modes. Only the server-session modes are supported:
+ * `ctBuilderV2` (editor) and `ctPreviewV2` (preview) authenticate with a signed handle in the
+ * URL fragment and talk to LC. Nothing is posted to window.opener, so the page URL is never
+ * exposed to whichever site opened the tab. Any other `ctActionMode` value is ignored.
  *
  * @param _logger logger instance
- * @param account Account instance (or legacy accountId string for SDK_CHECK)
- * @param options.disableLegacyModes ignore `ctBuilder` / `ctBuilderPreview` / `ctBuilderSDKCheck`
+ * @param account Account instance (or an accountId string)
  */
-export const handleActionMode = (_logger, account, { disableLegacyModes = false } = {}) => {
+export const handleActionMode = (_logger, account) => {
   const searchParams = new URLSearchParams(window.location.search)
   const ctType = searchParams.get('ctActionMode')
   logger = _logger
-  const accountId = typeof account === 'string' ? account : account?.id
 
-  if (ctType) {
-    if (disableLegacyModes && LEGACY_MODES.includes(ctType)) {
-      logger.debug(`Visual Editor legacy mode ${ctType} is disabled`)
-      return
-    }
-    const parentWindow = window.opener
-    switch (ctType) {
-      case WVE_QUERY_PARAMS.BUILDER_V2:
-        logger.debug('open in visual builder mode (server session)')
-        startServerSessionBuilder({
-          account: typeof account === 'object' ? account : { id: accountId },
-          logger,
-          initialiseCTBuilder
-        }).catch((err) => {
-          logger.error('Visual editor server session failed to start', err)
-        })
-        break
-      case WVE_QUERY_PARAMS.PREVIEW_V2:
-        logger.debug('preview of visual editor (server session)')
-        startServerSessionPreview({
-          account: typeof account === 'object' ? account : { id: accountId },
-          logger,
-          renderVisualBuilder
-        }).catch((err) => {
-          logger.error('Visual editor server preview failed', err)
-        })
-        break
-      case WVE_QUERY_PARAMS.BUILDER:
-        logger.debug('open in visual builder mode')
-        window.addEventListener('message', handleMessageEvent, false)
-        if (parentWindow) {
-          postMessageToAllowedOrigins(parentWindow, { message: 'builder', originUrl: window.location.href })
-        }
-        break
-      case WVE_QUERY_PARAMS.PREVIEW:
-        logger.debug('preview of visual editor')
-        window.addEventListener('message', handleMessageEvent, false)
-        if (parentWindow) {
-          postMessageToAllowedOrigins(
-            parentWindow,
-            { message: 'preview', originUrl: window.location.href },
-            { allowSelf: true }
-          )
-        }
-        break
-      case WVE_QUERY_PARAMS.SDK_CHECK:
-        if (parentWindow) {
-          logger.debug('SDK version check')
-          const sdkVersion = '$$PACKAGE_VERSION$$'
-          postMessageToAllowedOrigins(parentWindow, {
-            message: 'SDKVersion',
-            accountId,
-            originUrl: window.location.href,
-            sdkVersion
-          })
-        }
-        break
-      default:
-        logger.debug(`unknown query param ${ctType}`)
-        break
-    }
-  }
-}
-
-export const handleMessageEvent = (event) => {
-  if (event.data && isValidUrl(event.data.originUrl)) {
-    // Visual Editor is opened from only dashboard, while preview can be opened from both dashboard & Visual Editor
-    // therefore adding check for self origin
-    // Visual Editor can only be opened in their domain not inside dashboard
-
-    if (!isAllowedMessageOrigin(event.origin, { allowSelf: true })) {
-      return
-    }
-  } else {
+  if (!ctType) {
     return
   }
-  if (event.data.message === 'Dashboard') {
-    // handle personalisation
-    window.evtMaster = event.data.personalisation.evtMaster
-    initialiseCTBuilder(
-      event.data.url,
-      event.data.variant ?? null,
-      event.data.details ?? {},
-      event.data.personalisation
-    )
-  } else if (event.data.message === 'Overlay') {
-    renderVisualBuilder(event.data, true)
+  const sessionAccount = typeof account === 'object' && account !== null ? account : { id: account }
+  switch (ctType) {
+    case WVE_QUERY_PARAMS.BUILDER_V2:
+      logger.debug('open in visual builder mode (server session)')
+      startServerSessionBuilder({
+        account: sessionAccount,
+        logger,
+        initialiseCTBuilder
+      }).catch((err) => {
+        logger.error('Visual editor server session failed to start', err)
+      })
+      break
+    case WVE_QUERY_PARAMS.PREVIEW_V2:
+      logger.debug('preview of visual editor (server session)')
+      startServerSessionPreview({
+        account: sessionAccount,
+        logger,
+        renderVisualBuilder
+      }).catch((err) => {
+        logger.error('Visual editor server preview failed', err)
+      })
+      break
+    default:
+      logger.debug(`unknown query param ${ctType}`)
+      break
   }
 }
+
 /**
  * Initializes the Clevertap builder.
  * @param {string} url - The URL to initialize the builder.
@@ -495,15 +430,6 @@ function dispatchJsonData (targetingMsgJson, selector, isPreview = false) {
 
   const kvPairsEvent = new CustomEvent('CT_web_native_display_buider', { detail: inaObj })
   document.dispatchEvent(kvPairsEvent)
-}
-
-function isValidUrl (string) {
-  try {
-    const url = new URL(string)
-    return Boolean(url)
-  } catch (_err) {
-    return false
-  }
 }
 
 export function addAntiFlicker (antiFlicker) {
