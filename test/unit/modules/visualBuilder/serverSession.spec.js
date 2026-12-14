@@ -6,7 +6,8 @@ import {
   readRecommendations,
   stripFragment,
   sanitizeEditorSiteUrl,
-  buildPreviewUrl
+  buildPreviewUrl,
+  restoreSiteUrl
 } from '../../../../src/modules/visualBuilder/serverSession/fragment'
 import { encodeSdkVersion } from '../../../../src/modules/visualBuilder/serverSession/sdkVersion'
 import { createEditorApi, EditorApiError, EDITOR_STATUS_MESSAGES } from '../../../../src/modules/visualBuilder/serverSession/api'
@@ -382,9 +383,58 @@ describe('visualBuilder/serverSession', () => {
       expect(readPreviewBlob()).toBe('se+al/ed=')
     })
 
-    test('sanitizeEditorSiteUrl also drops ctOrigin', () => {
-      expect(sanitizeEditorSiteUrl('https://shop.example.com/#ctOrigin=https%3A%2F%2Fx&ctEditor=h'))
+    test('carries the customer hash route as ctHash', () => {
+      const url = buildPreviewUrl(
+        'https://shop.example.com/p?ctActionMode=ctBuilderV2#ctEditor=h&ctHash=' + encodeURIComponent('#/home?x=1'),
+        'sealed'
+      )
+      expect(url).toBe('https://shop.example.com/p?ctActionMode=ctPreviewV2#ctPreview=sealed&ctHash=%2Fhome%3Fx%3D1')
+    })
+
+    test('sanitizeEditorSiteUrl restores ctHash and drops our keys', () => {
+      expect(sanitizeEditorSiteUrl('https://shop.example.com/?ctActionMode=ctBuilderV2#ctEditor=h&ctHash=%23%2Fhome'))
+        .toBe('https://shop.example.com/#/home')
+      expect(sanitizeEditorSiteUrl('https://shop.example.com/#ctEditor=h&ctHash=%2Fcart%2F1'))
+        .toBe('https://shop.example.com/#/cart/1')
+      expect(sanitizeEditorSiteUrl('https://shop.example.com/#ctEditor=h&ctEvent=3'))
         .toBe('https://shop.example.com/')
+      expect(sanitizeEditorSiteUrl('https://shop.example.com/#/plain-route'))
+        .toBe('https://shop.example.com/#/plain-route')
+    })
+  })
+
+  describe('restoreSiteUrl', () => {
+    afterEach(() => window.history.replaceState({}, '', '/'))
+
+    test('puts the customer route back and notifies the router', () => {
+      window.history.replaceState({}, '', '/shop?a=1&ctActionMode=ctPreviewV2#ctPreview=x&ctHash=%2Fhome')
+      const onHash = jest.fn()
+      const onPop = jest.fn()
+      window.addEventListener('hashchange', onHash)
+      window.addEventListener('popstate', onPop)
+      try {
+        restoreSiteUrl()
+        expect(window.location.pathname + window.location.search + window.location.hash).toBe('/shop?a=1#/home')
+        expect(onHash).toHaveBeenCalledTimes(1)
+        expect(onPop).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener('hashchange', onHash)
+        window.removeEventListener('popstate', onPop)
+      }
+    })
+
+    test('without ctHash, clears our keys and fires no router events', () => {
+      window.history.replaceState({}, '', '/shop?ctActionMode=ctPreviewV2#ctPreview=x')
+      const onHash = jest.fn()
+      window.addEventListener('hashchange', onHash)
+      try {
+        restoreSiteUrl()
+        expect(window.location.search).toBe('')
+        expect(window.location.hash).toBe('')
+        expect(onHash).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('hashchange', onHash)
+      }
     })
   })
 

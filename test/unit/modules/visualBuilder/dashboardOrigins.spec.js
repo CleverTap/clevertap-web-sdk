@@ -31,7 +31,7 @@ const withPageOrigin = (origin, fn) => {
   }
 }
 
-const setHash = (hash) => window.history.replaceState({}, '', `/page${hash}`)
+const setSearch = (search) => window.history.replaceState({}, '', `/page${search}`)
 
 describe('visualBuilder/dashboardOrigins', () => {
   afterEach(() => {
@@ -141,23 +141,29 @@ describe('visualBuilder/dashboardOrigins', () => {
       expect(getOpenerTargetOrigin({ allowSelf: true })).toBe('https://eu1.dashboard.clevertap.com')
     })
 
-    test('prefers #ctOrigin over the referrer', () => {
+    test('prefers ?ctOrigin over the referrer', () => {
       setReferrer('https://eu1.dashboard.clevertap.com/')
-      setHash('#ctOrigin=' + encodeURIComponent('https://wus2.dashboard.clevertap-az.com'))
+      setSearch('?ctOrigin=' + encodeURIComponent('https://wus2.dashboard.clevertap-az.com'))
       expect(getOpenerTargetOrigin()).toBe('https://wus2.dashboard.clevertap-az.com')
     })
 
-    test('uses #ctOrigin when the dashboard sent no referrer', () => {
+    test('uses ?ctOrigin when the dashboard sent no referrer', () => {
       setReferrer('')
-      setHash('#ctOrigin=https%3A%2F%2Fin1.dashboard.clevertap.com')
+      setSearch('?ctOrigin=https%3A%2F%2Fin1.dashboard.clevertap.com')
       expect(getOpenerTargetOrigin()).toBe('https://in1.dashboard.clevertap.com')
     })
 
-    test('a non-dashboard #ctOrigin is not replaced by the referrer', () => {
+    test('a non-dashboard ?ctOrigin is not replaced by the referrer', () => {
       setReferrer('https://eu1.dashboard.clevertap.com/')
-      setHash('#ctOrigin=' + encodeURIComponent('https://evil.com'))
+      setSearch('?ctOrigin=' + encodeURIComponent('https://evil.com'))
       expect(getOpenerTargetOrigin()).toBeNull()
       expect(getOpenerTargetOrigin({ allowSelf: true })).toBe(window.location.origin)
+    })
+
+    test('ignores ctOrigin in the fragment', () => {
+      setReferrer('')
+      window.history.replaceState({}, '', '/page#ctOrigin=' + encodeURIComponent('https://eu1.dashboard.clevertap.com'))
+      expect(getOpenerTargetOrigin()).toBeNull()
     })
 
     test('never falls back to an opaque page origin', () => {

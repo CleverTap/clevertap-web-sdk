@@ -139,21 +139,30 @@ describe('campaign preview modes post ready only to the dashboard opener', () =>
     })
   })
 
-  test('custom HTML preview uses #ctOrigin when the dashboard sends no referrer', () => {
+  test('custom HTML preview uses ?ctOrigin when the dashboard sends no referrer', () => {
     setReferrer('')
-    setUrl('/page?ctActionMode=ctCustomHtmlPreview#ctOrigin=' + encodeURIComponent('https://j1.dashboard.clevertap-jio.in'))
+    setUrl('/page?ctActionMode=ctCustomHtmlPreview&ctOrigin=' + encodeURIComponent('https://j1.dashboard.clevertap-jio.in'))
     checkCustomHtmlNativeDisplayPreview(logger)
 
     expect(opener.postMessage).toHaveBeenCalledTimes(1)
     expect(opener.postMessage).toHaveBeenCalledWith('ready', 'https://j1.dashboard.clevertap-jio.in')
   })
 
-  test('web popup preview uses #ctOrigin when the dashboard sends no referrer', () => {
+  test('web popup preview uses ?ctOrigin when the dashboard sends no referrer', () => {
     setReferrer('')
-    setUrl('/page?ctActionMode=ctWebPopupPreview#ctOrigin=' + encodeURIComponent('https://eu1.dashboard.clevertap.com'))
+    setUrl('/page?ctActionMode=ctWebPopupPreview&ctOrigin=' + encodeURIComponent('https://eu1.dashboard.clevertap.com'))
     checkWebPopupPreview()
 
     expect(opener.postMessage).toHaveBeenCalledWith('ready', 'https://eu1.dashboard.clevertap.com')
+  })
+
+  test('custom HTML preview leaves a customer hash route alone', () => {
+    setReferrer('')
+    setUrl('/page?ctActionMode=ctCustomHtmlPreview&ctOrigin=' + encodeURIComponent('https://eu1.dashboard.clevertap.com') + '#/home')
+    checkCustomHtmlNativeDisplayPreview(logger)
+
+    expect(opener.postMessage).toHaveBeenCalledWith('ready', 'https://eu1.dashboard.clevertap.com')
+    expect(window.location.hash).toBe('#/home')
   })
 
   test('custom HTML preview posts nothing when the opener is not a dashboard', () => {

@@ -98,8 +98,10 @@ export function sanitizeEditorSiteUrl (rawUrl) {
       // Leave customer hashes alone (`#top`, `#/spa/route`). Only rewrite when our
       // transport keys are present — URLSearchParams would otherwise turn `#top` into `#top=`.
       if (transportKeys.some((key) => params.has(key))) {
+        // `ctHash` carries the customer's original hash; put it back instead of our keys.
+        const originalHash = params.get(WVE_FRAGMENT_KEYS.CT_HASH)
         transportKeys.forEach((key) => params.delete(key))
-        url.hash = params.toString()
+        url.hash = originalHash != null ? originalHash : params.toString()
       }
     }
     return url.toString()
@@ -114,7 +116,40 @@ export function sanitizeEditorSiteUrl (rawUrl) {
  */
 export function buildPreviewUrl (siteUrl, fragment) {
   const url = new URL(sanitizeEditorSiteUrl(siteUrl))
+  const originalHash = url.hash.replace(/^#/, '')
   url.searchParams.set('ctActionMode', WVE_QUERY_PARAMS.PREVIEW_V2)
-  url.hash = `${WVE_FRAGMENT_KEYS.CT_PREVIEW}=${encodeURIComponent(fragment)}`
+  let hash = `${WVE_FRAGMENT_KEYS.CT_PREVIEW}=${encodeURIComponent(fragment)}`
+  if (originalHash) {
+    hash += `&${WVE_FRAGMENT_KEYS.CT_HASH}=${encodeURIComponent(originalHash)}`
+  }
+  url.hash = hash
   return url.toString()
+}
+
+/**
+ * Puts the customer's real URL back in the address bar: drops `ctActionMode` and our fragment
+ * keys and restores the original hash from `ctHash`. If the hash changed, fires `hashchange`
+ * and `popstate` so a router that already ran sees the real route.
+ */
+export function restoreSiteUrl () {
+  const oldURL = window.location.href
+  const newURL = sanitizeEditorSiteUrl(oldURL)
+  if (!newURL || newURL === oldURL) {
+    return
+  }
+  const oldHash = window.location.hash
+  try {
+    window.history.replaceState(window.history.state, '', newURL)
+  } catch (_) {
+    return
+  }
+  if (window.location.hash === oldHash || !window.location.hash) {
+    return
+  }
+  try {
+    window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
+    window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: window.location.href }))
+  } catch (_) {
+    // ignore — very old browsers without event constructors
+  }
 }

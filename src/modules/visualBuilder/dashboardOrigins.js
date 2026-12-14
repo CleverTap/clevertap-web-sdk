@@ -1,5 +1,4 @@
-import { WVE_FRAGMENT_KEYS } from './builder_constants'
-import { readFragmentValue } from './serverSession/fragment'
+import { OPENER_ORIGIN_PARAM } from './builder_constants'
 
 /**
  * Origins that may talk to the SDK over window.postMessage in the campaign preview modes
@@ -55,15 +54,20 @@ export const isAllowedMessageOrigin = (origin, { allowSelf = false } = {}) => {
  * The origin to post to `window.opener`, or null if none is allowed.
  *
  * The opener's origin can't be read across origins, so it comes from:
- * 1. `#ctOrigin=<origin>` on the preview URL, set by the dashboard (its pages send no
- *    cross-origin referrer), or, only when that key is absent,
+ * 1. `?ctOrigin=<origin>` on the preview URL, set by the dashboard (its pages send no
+ *    cross-origin referrer), or, only when that parameter is absent,
  * 2. `document.referrer`.
  * Either is only a hint: postMessage delivers only when the opener's real origin equals the
  * target, so a forged or stale value means the message is dropped, never leaked.
  * With allowSelf, the page's own origin is the fallback when neither gives an allowed origin.
  */
 export const getOpenerTargetOrigin = ({ allowSelf = false } = {}) => {
-  const hinted = readFragmentValue(WVE_FRAGMENT_KEYS.CT_ORIGIN)
+  let hinted = null
+  try {
+    hinted = new URLSearchParams(window.location.search).get(OPENER_ORIGIN_PARAM)
+  } catch (e) {
+    hinted = null
+  }
   const candidate = toOrigin(hinted != null ? hinted : document.referrer)
   if (candidate && isAllowedMessageOrigin(candidate, { allowSelf })) {
     return candidate

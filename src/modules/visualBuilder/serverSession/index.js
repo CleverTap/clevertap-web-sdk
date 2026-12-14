@@ -6,8 +6,8 @@ import {
   readEventId,
   readPreviewBlob,
   readRecommendations,
-  sanitizeEditorSiteUrl,
-  stripFragment
+  restoreSiteUrl,
+  sanitizeEditorSiteUrl
 } from './fragment'
 import { encodeSdkVersion } from './sdkVersion'
 
@@ -306,7 +306,7 @@ export function startServerSessionBuilder ({ account, logger, initialiseCTBuilde
               .then(() => {
                 clearBridge()
                 // Session is done — drop the capability from the address bar / history entry.
-                stripFragment()
+                restoreSiteUrl()
                 logger?.debug?.('Visual editor edits saved to dashboard session', sessionId)
                 try {
                   window.close()
@@ -348,7 +348,8 @@ export function startServerSessionBuilder ({ account, logger, initialiseCTBuilde
  */
 export function startServerSessionPreview ({ account, logger, renderVisualBuilder }) {
   const blob = readPreviewBlob()
-  stripFragment()
+  // Drop the preview value and put the customer's own route (`ctHash`) back before rendering.
+  restoreSiteUrl()
 
   if (!blob) {
     logger?.debug?.('Missing visual editor preview blob')

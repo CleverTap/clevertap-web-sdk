@@ -165,6 +165,48 @@ function loadOverlayScript (overlayPath, url, variant, details, personalisation,
 }
 
 /**
+ * Overlay builds without the onSave bridge save with
+ * `window.opener.postMessage({ message: 'Overlay', details, ... }, '*')`. In server-session mode
+ * the dashboard no longer listens for that, so the save would be lost (and the edits sent to
+ * whichever window opened the tab). Replace `window.opener` on this page with a stand-in that
+ * routes that save to LC instead. Other messages are dropped.
+ */
+export function installOpenerSaveShim (onSave) {
+  const shim = {
+    closed: false,
+    postMessage (data) {
+      let payload = data
+      if (typeof payload === 'string') {
+        try {
+          payload = JSON.parse(payload)
+        } catch (_) {
+          return
+        }
+      }
+      if (payload?.message === 'Overlay' && Array.isArray(payload.details)) {
+        onSave(payload).catch((err) => {
+          logger?.debug?.('Visual editor save via opener fallback failed', err)
+        })
+        return
+      }
+      logger?.debug?.('Visual editor: ignoring overlay message to window.opener')
+    }
+  }
+  try {
+    window.opener = shim
+  } catch (_) {
+    // ignore — try defineProperty below
+  }
+  if (window.opener !== shim) {
+    try {
+      Object.defineProperty(window, 'opener', { value: shim, configurable: true, writable: true })
+    } catch (_) {
+      logger?.debug?.('Visual editor: could not replace window.opener for the save fallback')
+    }
+  }
+}
+
+/**
  * When overlay still saves only via window.opener.postMessage (cross-origin, unpatchable),
  * also listen for same-window / bridge-driven saves. Overlay builds that honour `onSave` or
  * `window.__CT_VISUAL_EDITOR_V2__.save` skip opener entirely.
@@ -177,6 +219,7 @@ function wrapOverlaySaveFallback (onSave) {
   if (bridge && typeof bridge.save !== 'function') {
     bridge.save = onSave
   }
+  installOpenerSaveShim(onSave)
   window.addEventListener('message', (event) => {
     if (event.source !== window) {
       return
