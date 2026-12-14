@@ -8,11 +8,12 @@ import {
   sanitizeEditorSiteUrl
 } from '../../../../src/modules/visualBuilder/serverSession/fragment'
 import { encodeSdkVersion } from '../../../../src/modules/visualBuilder/serverSession/sdkVersion'
-import { createEditorApi, EditorApiError } from '../../../../src/modules/visualBuilder/serverSession/api'
+import { createEditorApi, EditorApiError, EDITOR_STATUS_MESSAGES } from '../../../../src/modules/visualBuilder/serverSession/api'
 import {
   getEditorApiBase,
   buildPersonalisation,
-  buildEvtMasterFromMeta
+  buildEvtMasterFromMeta,
+  startServerSessionPreview
 } from '../../../../src/modules/visualBuilder/serverSession'
 import { decompressFromBase64 } from '../../../../src/modules/visualBuilder/serverSession/lzsDecompress'
 import Account from '../../../../src/modules/account'
@@ -280,6 +281,78 @@ describe('visualBuilder/serverSession', () => {
           expect(err.message).toBe('Invalid editor session.')
         }
       )
+    })
+
+    test.each([401, 403, 404, 409, 429, 503])(
+      'falls back to a readable message for %i without an error body',
+      (status) => {
+        global.fetch = jest.fn().mockResolvedValue({
+          ok: false,
+          status,
+          statusText: 'Status text',
+          json: () => Promise.reject(new Error('not json'))
+        })
+        const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.clevertap-prod.com' })
+        return api.auth('h', 30400).then(
+          () => {
+            throw new Error('expected auth to reject')
+          },
+          (err) => {
+            expect(err.status).toBe(status)
+            expect(err.message).toBe(EDITOR_STATUS_MESSAGES[status])
+          }
+        )
+      }
+    )
+
+    test('reports a network failure as status 0', () => {
+      global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+      const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.clevertap-prod.com' })
+      return api.preview('b').then(
+        () => {
+          throw new Error('expected preview to reject')
+        },
+        (err) => {
+          expect(err.status).toBe(0)
+          expect(err.message).toBe(EDITOR_STATUS_MESSAGES[0])
+        }
+      )
+    })
+  })
+
+  describe('startServerSessionPreview', () => {
+    const originalFetch = global.fetch
+    let alertSpy
+
+    beforeEach(() => {
+      alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      global.fetch = originalFetch
+      alertSpy.mockRestore()
+      window.history.replaceState({}, '', '/')
+    })
+
+    test('shows the LC error message to the user', () => {
+      window.history.replaceState({}, '', '/page?ctActionMode=ctPreviewV2#ctPreview=sealed')
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        json: () => Promise.resolve({ error: 'Preview link expired.' })
+      })
+      const logger = { debug: jest.fn(), error: jest.fn() }
+      const renderVisualBuilder = jest.fn()
+      return startServerSessionPreview({
+        account: { id: 'acc', editorApiURL: 'https://eu1.clevertap-prod.com' },
+        logger,
+        renderVisualBuilder
+      }).then(() => {
+        expect(renderVisualBuilder).not.toHaveBeenCalled()
+        expect(logger.error).toHaveBeenCalledWith('Preview link expired.')
+        expect(alertSpy).toHaveBeenCalledWith('Preview link expired.')
+      })
     })
   })
 })
