@@ -3,7 +3,7 @@ import { CTWebPersonalisationBanner } from '../web-personalisation/banner'
 import { CTWebPersonalisationCarousel } from '../web-personalisation/carousel'
 
 import { addScriptTo, appendScriptForCustomEvent } from '../campaignRender/utilities'
-import { WVE_URL_ORIGIN } from '../../modules/visualBuilder/builder_constants'
+import { isAllowedMessageOrigin, postMessageToAllowedOrigins } from '../../modules/visualBuilder/dashboardOrigins'
 import { doCampHouseKeeping } from '../../util/campaignHouseKeeping/frequencyCapping'
 import { Logger } from '../../../src/modules/logger'
 import { CampaignContext } from '../campaignHouseKeeping/campaignContext'
@@ -125,7 +125,7 @@ export const handleJson = (targetingMsgJson) => {
 }
 
 function handleCustomHtmlPreviewPostMessageEvent (event, logger) {
-  if (!event.origin.endsWith(WVE_URL_ORIGIN.CLEVERTAP)) {
+  if (!isAllowedMessageOrigin(event.origin)) {
     return
   }
   const eventData = JSON.parse(event.data)
@@ -144,7 +144,7 @@ export const checkCustomHtmlNativeDisplayPreview = (logger) => {
     switch (ctType) {
       case CUSTOM_HTML_PREVIEW:
         if (parentWindow) {
-          parentWindow.postMessage('ready', '*')
+          postMessageToAllowedOrigins(parentWindow, 'ready')
           const eventHandler = (event) => handleCustomHtmlPreviewPostMessageEvent(event, logger)
           window.addEventListener('message', eventHandler, false)
         }
