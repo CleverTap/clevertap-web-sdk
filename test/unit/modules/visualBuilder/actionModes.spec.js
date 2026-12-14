@@ -1,5 +1,4 @@
 import { handleActionMode } from '../../../../src/modules/visualBuilder/pageBuilder'
-import { DASHBOARD_ORIGINS } from '../../../../src/modules/visualBuilder/dashboardOrigins'
 import { checkCustomHtmlNativeDisplayPreview } from '../../../../src/util/campaignRender/nativeDisplay'
 import { checkWebPopupPreview } from '../../../../src/util/campaignRender/webPopup'
 import * as serverSession from '../../../../src/modules/visualBuilder/serverSession'
@@ -16,8 +15,6 @@ const setUrl = (path) => window.history.replaceState({}, '', path)
 const setOpener = (opener) => {
   Object.defineProperty(window, 'opener', { value: opener, configurable: true, writable: true })
 }
-
-const postedOrigins = (opener) => opener.postMessage.mock.calls.map((c) => c[1])
 
 describe('Visual Editor action modes', () => {
   let opener
@@ -100,7 +97,7 @@ describe('Visual Editor action modes', () => {
   })
 })
 
-describe('campaign preview modes post only to allowed origins', () => {
+describe('campaign preview modes post ready only to the dashboard opener', () => {
   let opener
   const originalReferrer = Object.getOwnPropertyDescriptor(document, 'referrer')
 
@@ -119,33 +116,57 @@ describe('campaign preview modes post only to allowed origins', () => {
     }
   })
 
-  test('custom HTML preview posts ready to dashboard origins only', () => {
+  const setReferrer = (value) => {
+    Object.defineProperty(document, 'referrer', { value, configurable: true })
+  }
+
+  test('custom HTML preview posts ready to the dashboard opener only', () => {
+    setReferrer('https://mec2.dashboard.clevertap.com/123/campaigns')
     setUrl('/page?ctActionMode=ctCustomHtmlPreview')
     checkCustomHtmlNativeDisplayPreview(logger)
 
-    expect(postedOrigins(opener)).toEqual([...DASHBOARD_ORIGINS])
-    expect(postedOrigins(opener)).not.toContain('*')
-    expect(opener.postMessage.mock.calls[0][0]).toBe('ready')
+    expect(opener.postMessage).toHaveBeenCalledTimes(1)
+    expect(opener.postMessage).toHaveBeenCalledWith('ready', 'https://mec2.dashboard.clevertap.com')
   })
 
-  test('web popup preview posts ready to dashboard origins and the page origin', () => {
+  test('custom HTML preview works for the az and jio dashboard domains', () => {
+    ['https://wus2.dashboard.clevertap-az.com', 'https://j1.dashboard.clevertap-jio.in'].forEach((origin) => {
+      opener.postMessage.mockClear()
+      setReferrer(origin + '/x')
+      setUrl('/page?ctActionMode=ctCustomHtmlPreview')
+      checkCustomHtmlNativeDisplayPreview(logger)
+      expect(opener.postMessage).toHaveBeenCalledWith('ready', origin)
+    })
+  })
+
+  test('custom HTML preview posts nothing when the opener is not a dashboard', () => {
+    setReferrer('https://evil.com/')
+    setUrl('/page?ctActionMode=ctCustomHtmlPreview')
+    checkCustomHtmlNativeDisplayPreview(logger)
+
+    expect(opener.postMessage).not.toHaveBeenCalled()
+  })
+
+  test('web popup preview posts ready to the dashboard opener', () => {
+    setReferrer('https://eu1-dashboard-staging-1.dashboard.clevertap.com/')
     setUrl('/page?ctActionMode=ctWebPopupPreview')
     checkWebPopupPreview()
 
-    expect(postedOrigins(opener)).toEqual([...DASHBOARD_ORIGINS, window.location.origin])
-    expect(postedOrigins(opener)).not.toContain('*')
+    expect(opener.postMessage).toHaveBeenCalledTimes(1)
+    expect(opener.postMessage).toHaveBeenCalledWith('ready', 'https://eu1-dashboard-staging-1.dashboard.clevertap.com')
   })
 
-  test('web popup preview ignores the referrer when choosing the target', () => {
-    Object.defineProperty(document, 'referrer', { value: 'https://evil.com/', configurable: true })
+  test('web popup preview falls back to the page origin, never a foreign referrer', () => {
+    setReferrer('https://evil.com/')
     setUrl('/page?ctActionMode=ctWebPopupPreview')
     checkWebPopupPreview()
 
-    expect(postedOrigins(opener)).not.toContain('https://evil.com')
+    expect(opener.postMessage).toHaveBeenCalledTimes(1)
+    expect(opener.postMessage).toHaveBeenCalledWith('ready', window.location.origin)
   })
 
   test('web popup preview check does not throw when there is no referrer', () => {
-    Object.defineProperty(document, 'referrer', { value: '', configurable: true })
+    setReferrer('')
     setUrl('/page?ctActionMode=ctBuilderV2')
     expect(() => checkWebPopupPreview()).not.toThrow()
   })

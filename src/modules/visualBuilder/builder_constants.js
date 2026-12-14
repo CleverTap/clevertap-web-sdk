@@ -27,4 +27,4 @@ export const WVE_EDITOR = {
   BRIDGE_KEY: '__CT_VISUAL_EDITOR_V2__'
 }
 
-// Allowed postMessage origins live in ./dashboardOrigins.js
+// Allowed postMessage origins (preview modes) live in ./dashboardOrigins.js

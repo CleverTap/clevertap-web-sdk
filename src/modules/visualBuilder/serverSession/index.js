@@ -307,6 +307,6 @@ export function startServerSessionPreview ({ account, logger, renderVisualBuilde
       const message = err instanceof EditorApiError
         ? (err.message || 'This preview link is invalid or has expired.')
         : 'This preview link is invalid or has expired.'
-      logger?.error?.(message)
+      showSessionError(logger, message)
     })
 }

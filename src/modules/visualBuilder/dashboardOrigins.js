@@ -2,47 +2,36 @@
  * Origins that may talk to the SDK over window.postMessage in the campaign preview modes
  * (`ctActionMode=ctCustomHtmlPreview` / `ctWebPopupPreview`) and the web popup iframe fallback.
  *
- * Outgoing messages must never use '*': the page's full URL would go to whichever site
- * opened it. postMessage needs an exact target origin, and the opener's origin can't be
- * read across origins, so the SDK posts once to each allowed origin and the browser only
- * delivers the copy whose origin matches the real opener.
+ * Covers the bare and regional dashboards plus staging hosts on every CleverTap dashboard
+ * domain, e.g. `https://dashboard.clevertap.com`, `https://eu1.dashboard.clevertap.com`,
+ * `https://sk1-dashboard-staging-4.dashboard.clevertap.com`,
+ * `https://<region>.dashboard.clevertap-az.com`, `https://<region>.dashboard.clevertap-jio.in`.
+ * Exactly one optional label is allowed in front of `dashboard.`. https only, default port only.
  */
-
-const DASHBOARD_HOST = 'dashboard.clevertap.com'
-
-const DASHBOARD_REGIONS = ['eu1', 'us1', 'in1', 'sg1', 'aps3', 'mec1', 'sk1']
-
-const STAGING_DASHBOARD_COUNT = 32
-
-const buildDashboardOrigins = () => {
-  const origins = [
-    `https://${DASHBOARD_HOST}`,
-    ...DASHBOARD_REGIONS.map((region) => `https://${region}.${DASHBOARD_HOST}`)
-  ]
-  for (let i = 1; i <= STAGING_DASHBOARD_COUNT; i++) {
-    origins.push(`https://sk1-dashboard-staging-${i}.${DASHBOARD_HOST}`)
-  }
-  return origins
-}
-
-export const DASHBOARD_ORIGINS = Object.freeze(buildDashboardOrigins())
+export const DASHBOARD_ORIGIN_PATTERN =
+  /^https:\/\/([a-z0-9-]+\.)?dashboard\.(clevertap\.com|clevertap-az\.com|clevertap-jio\.in)$/
 
 /**
- * True for `https://dashboard.clevertap.com` and any `https://*.dashboard.clevertap.com`.
- * Used for incoming messages, where a pattern works and keeps new regions and staging
- * environments working without an SDK release.
+ * Normalises a URL or origin string to its origin (`https://host[:port]`), or '' if invalid.
  */
-export const isDashboardOrigin = (origin) => {
-  if (typeof origin !== 'string' || !origin) {
-    return false
+const toOrigin = (value) => {
+  if (typeof value !== 'string' || !value) {
+    return ''
   }
   try {
-    const { protocol, hostname } = new URL(origin)
-    return protocol === 'https:' &&
-      (hostname === DASHBOARD_HOST || hostname.endsWith('.' + DASHBOARD_HOST))
+    const { origin } = new URL(value)
+    return origin && origin !== 'null' ? origin : ''
   } catch (e) {
-    return false
+    return ''
   }
+}
+
+/**
+ * True for an https CleverTap dashboard origin (see DASHBOARD_ORIGIN_PATTERN).
+ */
+export const isDashboardOrigin = (origin) => {
+  const normalised = toOrigin(origin)
+  return !!normalised && DASHBOARD_ORIGIN_PATTERN.test(normalised)
 }
 
 /**
@@ -60,22 +49,48 @@ export const isAllowedMessageOrigin = (origin, { allowSelf = false } = {}) => {
 }
 
 /**
- * Posts `message` to `targetWindow` for each allowed origin, never to '*'.
- * @param {Window} targetWindow - usually window.opener
- * @param {*} message
- * @param {{ allowSelf?: boolean }} options - allowSelf: also post to the page's own origin
+ * The origin to post to `window.opener`, or null if none is allowed.
+ *
+ * The opener's origin can't be read across origins, so it comes from `document.referrer`
+ * (the dashboard opens the preview with window.open, which sends its origin as the referrer).
+ * The referrer is only a hint: postMessage delivers only when the opener's real origin equals
+ * the target, so a forged or stale referrer means the message is dropped, never leaked.
+ * With allowSelf, the page's own origin is the fallback when there is no usable referrer.
  */
-export const postMessageToAllowedOrigins = (targetWindow, message, { allowSelf = false } = {}) => {
-  if (!targetWindow || typeof targetWindow.postMessage !== 'function') {
-    return
+export const getOpenerTargetOrigin = ({ allowSelf = false } = {}) => {
+  const referrerOrigin = toOrigin(document.referrer)
+  if (referrerOrigin && isAllowedMessageOrigin(referrerOrigin, { allowSelf })) {
+    return referrerOrigin
   }
   const selfOrigin = window.location.origin
-  const targets = allowSelf && selfOrigin !== 'null' ? [...DASHBOARD_ORIGINS, selfOrigin] : DASHBOARD_ORIGINS
-  targets.forEach((origin) => {
-    try {
-      targetWindow.postMessage(message, origin)
-    } catch (e) {
-      // A malformed origin throws; the others must still be tried.
-    }
-  })
+  if (allowSelf && selfOrigin && selfOrigin !== 'null') {
+    return selfOrigin
+  }
+  return null
+}
+
+/**
+ * Posts `message` to `targetWindow` (usually window.opener) at the opener's allowed origin.
+ * Never posts to '*'.
+ * @param {Window} targetWindow
+ * @param {*} message
+ * @param {{ allowSelf?: boolean, logger?: object }} options
+ * @returns {boolean} whether a message was posted
+ */
+export const postMessageToOpener = (targetWindow, message, { allowSelf = false, logger } = {}) => {
+  if (!targetWindow || typeof targetWindow.postMessage !== 'function') {
+    return false
+  }
+  const targetOrigin = getOpenerTargetOrigin({ allowSelf })
+  if (!targetOrigin) {
+    logger?.debug?.('Preview opener is not an allowed CleverTap dashboard origin; not posting')
+    return false
+  }
+  try {
+    targetWindow.postMessage(message, targetOrigin)
+    return true
+  } catch (e) {
+    logger?.debug?.('Could not post to the preview opener', e)
+    return false
+  }
 }

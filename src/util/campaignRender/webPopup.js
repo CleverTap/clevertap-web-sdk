@@ -1,7 +1,7 @@
 import { invokeExternalJs } from './utilities'
 import { closeIframe } from '../clevertap'
 import { ACTION_TYPES, WEB_POPUP_PREVIEW, WEB_POPUP_PIP_HOST_ID } from '../constants'
-import { isAllowedMessageOrigin, postMessageToAllowedOrigins } from '../../modules/visualBuilder/dashboardOrigins'
+import { isAllowedMessageOrigin, postMessageToOpener } from '../../modules/visualBuilder/dashboardOrigins'
 import { Logger } from '../../modules/logger'
 import { CampaignContext } from '../campaignHouseKeeping/campaignContext'
 
@@ -241,7 +241,7 @@ export const checkWebPopupPreview = () => {
     switch (ctType) {
       case WEB_POPUP_PREVIEW:
         if (parentWindow) {
-          postMessageToAllowedOrigins(parentWindow, 'ready', { allowSelf: true })
+          postMessageToOpener(parentWindow, 'ready', { allowSelf: true, logger })
           const eventHandler = (event) => handleWebPopupPreviewPostMessageEvent(event)
           window.addEventListener('message', eventHandler, false)
         }
