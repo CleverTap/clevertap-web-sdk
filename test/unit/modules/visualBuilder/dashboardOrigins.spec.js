@@ -31,8 +31,13 @@ const withPageOrigin = (origin, fn) => {
   }
 }
 
+const setHash = (hash) => window.history.replaceState({}, '', `/page${hash}`)
+
 describe('visualBuilder/dashboardOrigins', () => {
-  afterEach(restoreReferrer)
+  afterEach(() => {
+    restoreReferrer()
+    window.history.replaceState({}, '', '/')
+  })
 
   describe('isDashboardOrigin', () => {
     test.each([
@@ -134,6 +139,25 @@ describe('visualBuilder/dashboardOrigins', () => {
     test('with allowSelf, still prefers a dashboard referrer', () => {
       setReferrer('https://eu1.dashboard.clevertap.com/')
       expect(getOpenerTargetOrigin({ allowSelf: true })).toBe('https://eu1.dashboard.clevertap.com')
+    })
+
+    test('prefers #ctOrigin over the referrer', () => {
+      setReferrer('https://eu1.dashboard.clevertap.com/')
+      setHash('#ctOrigin=' + encodeURIComponent('https://wus2.dashboard.clevertap-az.com'))
+      expect(getOpenerTargetOrigin()).toBe('https://wus2.dashboard.clevertap-az.com')
+    })
+
+    test('uses #ctOrigin when the dashboard sent no referrer', () => {
+      setReferrer('')
+      setHash('#ctOrigin=https%3A%2F%2Fin1.dashboard.clevertap.com')
+      expect(getOpenerTargetOrigin()).toBe('https://in1.dashboard.clevertap.com')
+    })
+
+    test('a non-dashboard #ctOrigin is not replaced by the referrer', () => {
+      setReferrer('https://eu1.dashboard.clevertap.com/')
+      setHash('#ctOrigin=' + encodeURIComponent('https://evil.com'))
+      expect(getOpenerTargetOrigin()).toBeNull()
+      expect(getOpenerTargetOrigin({ allowSelf: true })).toBe(window.location.origin)
     })
 
     test('never falls back to an opaque page origin', () => {

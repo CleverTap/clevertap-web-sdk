@@ -3,7 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## [3.4.0] 14th December 2026
 - Removed the legacy Visual Editor modes (`ctBuilder`, `ctBuilderPreview`, `ctBuilderSDKCheck`). The Visual Editor now runs only in server-session mode (`ctBuilderV2`, `ctPreviewV2`).
-- Custom HTML and Web Popup previews now post messages only to CleverTap dashboard origins instead of `'*'`, and accept messages only from https CleverTap dashboard hosts.
+- Custom HTML and Web Popup previews now post `ready` only to the opening CleverTap dashboard's origin (from `#ctOrigin`, else the referrer) instead of `'*'`, and accept messages only from https CleverTap dashboard hosts (`clevertap.com`, `clevertap-az.com`, `clevertap-jio.in`).
+- Added the Visual Editor overlay preview hook (`window.__CT_VISUAL_EDITOR_V2__.preview`), which opens a `ctPreviewV2` preview of in-session edits.
+- Visual Editor errors from the server are now shown for previews too.
 - Fixed Web Popup preview breaking SDK initialisation when the page has no referrer.
 
 ## [3.3.1] 24th November 2026

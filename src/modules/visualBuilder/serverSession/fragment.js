@@ -1,4 +1,4 @@
-import { WVE_FRAGMENT_KEYS } from '../builder_constants'
+import { WVE_FRAGMENT_KEYS, WVE_QUERY_PARAMS } from '../builder_constants'
 import { decompressFromBase64 } from './lzsDecompress'
 
 /**
@@ -94,18 +94,11 @@ export function sanitizeEditorSiteUrl (rawUrl) {
     if (url.hash) {
       const raw = url.hash.charAt(0) === '#' ? url.hash.slice(1) : url.hash
       const params = new URLSearchParams(raw)
-      const hadEditorKey =
-        params.has(WVE_FRAGMENT_KEYS.CT_EDITOR) ||
-        params.has(WVE_FRAGMENT_KEYS.CT_PREVIEW) ||
-        params.has(WVE_FRAGMENT_KEYS.CT_EVENT) ||
-        params.has(WVE_FRAGMENT_KEYS.CT_RECS)
+      const transportKeys = Object.values(WVE_FRAGMENT_KEYS)
       // Leave customer hashes alone (`#top`, `#/spa/route`). Only rewrite when our
       // transport keys are present — URLSearchParams would otherwise turn `#top` into `#top=`.
-      if (hadEditorKey) {
-        params.delete(WVE_FRAGMENT_KEYS.CT_EDITOR)
-        params.delete(WVE_FRAGMENT_KEYS.CT_PREVIEW)
-        params.delete(WVE_FRAGMENT_KEYS.CT_EVENT)
-        params.delete(WVE_FRAGMENT_KEYS.CT_RECS)
+      if (transportKeys.some((key) => params.has(key))) {
+        transportKeys.forEach((key) => params.delete(key))
         url.hash = params.toString()
       }
     }
@@ -113,4 +106,15 @@ export function sanitizeEditorSiteUrl (rawUrl) {
   } catch (_) {
     return rawUrl
   }
+}
+
+/**
+ * Server-session preview URL for `siteUrl`: `?ctActionMode=ctPreviewV2#ctPreview=<fragment>`.
+ * Same shape the dashboard builds, so `ctPreviewV2` has a single input format.
+ */
+export function buildPreviewUrl (siteUrl, fragment) {
+  const url = new URL(sanitizeEditorSiteUrl(siteUrl))
+  url.searchParams.set('ctActionMode', WVE_QUERY_PARAMS.PREVIEW_V2)
+  url.hash = `${WVE_FRAGMENT_KEYS.CT_PREVIEW}=${encodeURIComponent(fragment)}`
+  return url.toString()
 }

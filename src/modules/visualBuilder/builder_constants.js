@@ -18,7 +18,13 @@ export const WVE_FRAGMENT_KEYS = {
   /** Campaign event id — used to request eventProps from LC `/editor/meta`. */
   CT_EVENT: 'ctEvent',
   /** LZS-compressed recommendations JSON from the dashboard (when present). */
-  CT_RECS: 'ctRecs'
+  CT_RECS: 'ctRecs',
+  /**
+   * Dashboard origin on campaign preview URLs (`ctCustomHtmlPreview` / `ctWebPopupPreview`).
+   * The dashboard sends no cross-origin referrer, so this is where the preview's 'ready'
+   * message gets its target origin.
+   */
+  CT_ORIGIN: 'ctOrigin'
 }
 
 export const WVE_EDITOR = {

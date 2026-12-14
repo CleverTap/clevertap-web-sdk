@@ -1,3 +1,6 @@
+import { WVE_FRAGMENT_KEYS } from './builder_constants'
+import { readFragmentValue } from './serverSession/fragment'
+
 /**
  * Origins that may talk to the SDK over window.postMessage in the campaign preview modes
  * (`ctActionMode=ctCustomHtmlPreview` / `ctWebPopupPreview`) and the web popup iframe fallback.
@@ -51,16 +54,19 @@ export const isAllowedMessageOrigin = (origin, { allowSelf = false } = {}) => {
 /**
  * The origin to post to `window.opener`, or null if none is allowed.
  *
- * The opener's origin can't be read across origins, so it comes from `document.referrer`
- * (the dashboard opens the preview with window.open, which sends its origin as the referrer).
- * The referrer is only a hint: postMessage delivers only when the opener's real origin equals
- * the target, so a forged or stale referrer means the message is dropped, never leaked.
- * With allowSelf, the page's own origin is the fallback when there is no usable referrer.
+ * The opener's origin can't be read across origins, so it comes from:
+ * 1. `#ctOrigin=<origin>` on the preview URL, set by the dashboard (its pages send no
+ *    cross-origin referrer), or, only when that key is absent,
+ * 2. `document.referrer`.
+ * Either is only a hint: postMessage delivers only when the opener's real origin equals the
+ * target, so a forged or stale value means the message is dropped, never leaked.
+ * With allowSelf, the page's own origin is the fallback when neither gives an allowed origin.
  */
 export const getOpenerTargetOrigin = ({ allowSelf = false } = {}) => {
-  const referrerOrigin = toOrigin(document.referrer)
-  if (referrerOrigin && isAllowedMessageOrigin(referrerOrigin, { allowSelf })) {
-    return referrerOrigin
+  const hinted = readFragmentValue(WVE_FRAGMENT_KEYS.CT_ORIGIN)
+  const candidate = toOrigin(hinted != null ? hinted : document.referrer)
+  if (candidate && isAllowedMessageOrigin(candidate, { allowSelf })) {
+    return candidate
   }
   const selfOrigin = window.location.origin
   if (allowSelf && selfOrigin && selfOrigin !== 'null') {
