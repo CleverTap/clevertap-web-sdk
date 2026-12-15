@@ -311,6 +311,45 @@ describe('visualBuilder/serverSession', () => {
       }
     )
 
+    const failWith = (status, json) => {
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status, statusText: 'Status text', json })
+      const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.clevertap-prod.com' })
+      return api.auth('h', 30400).then(
+        () => { throw new Error('expected auth to reject') },
+        (err) => err
+      )
+    }
+
+    test('a load balancer page (non-JSON body) gets the generic server message', () => {
+      return failWith(502, () => Promise.reject(new SyntaxError('Unexpected token <'))).then((err) => {
+        expect(err.status).toBe(502)
+        expect(err.message).toBe('The visual editor is temporarily unavailable. Please try again in a moment.')
+      })
+    })
+
+    test('5xx and 400 never show the LC developer text', () => {
+      return failWith(500, () => Promise.resolve({ error: 'Editor signing key is unavailable.' }))
+        .then((err) => {
+          expect(err.message).toBe('The visual editor is temporarily unavailable. Please try again in a moment.')
+          expect(err.body).toEqual({ error: 'Editor signing key is unavailable.' })
+          return failWith(400, () => Promise.resolve({ error: 'handle is required.' }))
+        })
+        .then((err) => {
+          expect(err.message).toBe(EDITOR_STATUS_MESSAGES[400])
+        })
+    })
+
+    test('uses the LC text for 403 and ignores a non-string error field', () => {
+      return failWith(403, () => Promise.resolve({ error: 'SDK version too old.' }))
+        .then((err) => {
+          expect(err.message).toBe('SDK version too old.')
+          return failWith(404, () => Promise.resolve({ error: { nested: true } }))
+        })
+        .then((err) => {
+          expect(err.message).toBe(EDITOR_STATUS_MESSAGES[404])
+        })
+    })
+
     test('reports a network failure as status 0', () => {
       global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'))
       const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.clevertap-prod.com' })

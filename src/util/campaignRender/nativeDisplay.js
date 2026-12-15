@@ -125,7 +125,8 @@ export const handleJson = (targetingMsgJson) => {
 }
 
 function handleCustomHtmlPreviewPostMessageEvent (event, logger) {
-  if (!isAllowedMessageOrigin(event.origin)) {
+  // Only the dashboard tab that opened this preview may send the campaign to render.
+  if (event.source !== window.opener || !isAllowedMessageOrigin(event.origin)) {
     return
   }
   const eventData = JSON.parse(event.data)

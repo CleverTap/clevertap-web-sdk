@@ -165,6 +165,46 @@ describe('campaign preview modes post ready only to the dashboard opener', () =>
     expect(window.location.hash).toBe('#/home')
   })
 
+  describe('incoming preview payload', () => {
+    const payload = JSON.stringify({ inapp_notifs: [{ msgContent: { templateType: 'none', type: 0 } }] })
+    let parseSpy
+    let otherFrame
+
+    beforeEach(() => {
+      setOpener(window)
+      parseSpy = jest.spyOn(JSON, 'parse')
+      otherFrame = document.createElement('iframe')
+      document.body.appendChild(otherFrame)
+    })
+
+    afterEach(() => {
+      parseSpy.mockRestore()
+      otherFrame.remove()
+    })
+
+    const send = (source, origin = 'https://eu1.dashboard.clevertap.com') => {
+      window.dispatchEvent(new MessageEvent('message', { data: payload, origin, source }))
+    }
+
+    test.each([
+      ['custom HTML', '/page?ctActionMode=ctCustomHtmlPreview', () => checkCustomHtmlNativeDisplayPreview(logger)],
+      ['web popup', '/page?ctActionMode=ctWebPopupPreview', () => checkWebPopupPreview()]
+    ])('%s preview only reads messages from the opener', (_name, url, start) => {
+      setUrl(url)
+      start()
+      parseSpy.mockClear()
+
+      send(otherFrame.contentWindow)
+      expect(parseSpy).not.toHaveBeenCalledWith(payload)
+
+      send(window, 'https://evil.com')
+      expect(parseSpy).not.toHaveBeenCalledWith(payload)
+
+      send(window)
+      expect(parseSpy).toHaveBeenCalledWith(payload)
+    })
+  })
+
   test('custom HTML preview posts nothing when the opener is not a dashboard', () => {
     setReferrer('https://evil.com/')
     setUrl('/page?ctActionMode=ctCustomHtmlPreview')

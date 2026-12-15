@@ -216,7 +216,8 @@ const setupPostMessageListener = (targetingMsgJson, divId, _session, _logger) =>
 }
 
 function handleWebPopupPreviewPostMessageEvent (event) {
-  if (!isAllowedMessageOrigin(event.origin, { allowSelf: true })) {
+  // Only the window that opened this preview may send the campaign to render.
+  if (event.source !== window.opener || !isAllowedMessageOrigin(event.origin, { allowSelf: true })) {
     return
   }
   const logger = Logger.getInstance()
