@@ -1,7 +1,6 @@
 import { WVE_EDITOR } from '../builder_constants'
 import { createEditorApi, EditorApiError } from './api'
 import {
-  buildPreviewUrl,
   readEditorHandle,
   readEventId,
   readPreviewBlob,
@@ -88,81 +87,6 @@ function clearBridge () {
     } catch (__) {
       // ignore
     }
-  }
-}
-
-/**
- * Opens a blank tab while still inside the user's click, so the preview isn't popup-blocked
- * once the encode request returns. Returns null if the browser blocked it.
- */
-function openPendingTab () {
-  try {
-    const tab = window.open('', '_blank')
-    if (tab) {
-      try {
-        tab.opener = null
-      } catch (_) {
-        // ignore
-      }
-    }
-    return tab || null
-  } catch (_) {
-    return null
-  }
-}
-
-function closeQuietly (tab) {
-  try {
-    if (tab && !tab.closed) {
-      tab.close()
-    }
-  } catch (_) {
-    // ignore
-  }
-}
-
-/**
- * Overlay Preview button (`window.__CT_VISUAL_EDITOR_V2__.preview`): seals the current edits
- * with LC `/editor/preview/encode` and opens `<site>?ctActionMode=ctPreviewV2#ctPreview=<value>`.
- * Rejects on any failure; the overlay shows its own error.
- * @param {{ editorApi: object, handle: string, logger?: object }} context
- * @returns {(details: Array|{details: Array}, options?: { url?: string }) => Promise<{ url: string }>}
- */
-export function createPreviewOpener ({ editorApi, handle, logger }) {
-  return (payload, { url } = {}) => {
-    const details = Array.isArray(payload?.details) ? payload.details : payload
-    if (!Array.isArray(details)) {
-      return Promise.reject(new EditorApiError(400, 'Preview content (details) must be a JSON array.'))
-    }
-    const pendingTab = openPendingTab()
-    return editorApi.encodePreview(handle, details)
-      .then((response) => {
-        const fragment = response?.fragment
-        if (typeof fragment !== 'string' || !fragment) {
-          throw new EditorApiError(502, 'The visual editor did not return a preview.')
-        }
-        const previewUrl = buildPreviewUrl(url || window.location.href, fragment)
-        if (pendingTab && !pendingTab.closed) {
-          pendingTab.location.href = previewUrl
-          return { url: previewUrl }
-        }
-        // 'noopener' would make window.open return null, so detach the opener by hand.
-        const tab = window.open(previewUrl, '_blank')
-        if (!tab) {
-          throw new EditorApiError(0, 'The preview tab was blocked by the browser.')
-        }
-        try {
-          tab.opener = null
-        } catch (_) {
-          // ignore
-        }
-        return { url: previewUrl }
-      })
-      .catch((err) => {
-        closeQuietly(pendingTab)
-        logger?.debug?.('Visual editor preview failed', err)
-        throw err
-      })
   }
 }
 
@@ -327,7 +251,6 @@ export function startServerSessionBuilder ({ account, logger, initialiseCTBuilde
             sessionId,
             handle,
             save: saveAndFinish,
-            preview: createPreviewOpener({ editorApi, handle, logger }),
             fetchEventMeta
           })
 

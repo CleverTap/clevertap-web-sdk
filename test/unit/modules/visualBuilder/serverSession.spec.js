@@ -6,7 +6,6 @@ import {
   readRecommendations,
   stripFragment,
   sanitizeEditorSiteUrl,
-  buildPreviewUrl,
   restoreSiteUrl
 } from '../../../../src/modules/visualBuilder/serverSession/fragment'
 import { encodeSdkVersion } from '../../../../src/modules/visualBuilder/serverSession/sdkVersion'
@@ -15,8 +14,7 @@ import {
   getEditorApiBase,
   buildPersonalisation,
   buildEvtMasterFromMeta,
-  startServerSessionPreview,
-  createPreviewOpener
+  startServerSessionPreview
 } from '../../../../src/modules/visualBuilder/serverSession'
 import { decompressFromBase64 } from '../../../../src/modules/visualBuilder/serverSession/lzsDecompress'
 import Account from '../../../../src/modules/account'
@@ -27,6 +25,11 @@ describe('visualBuilder/serverSession', () => {
       expect(encodeSdkVersion('3.0.0')).toBe(30000)
       expect(encodeSdkVersion('1.13.1')).toBe(11301)
       expect(encodeSdkVersion('2.5.2')).toBe(20502)
+    })
+
+    test('3.4.0 meets the LC minimum of 30400', () => {
+      expect(encodeSdkVersion('3.4.0')).toBe(30400)
+      expect(require('../../../../package.json').version).toBe('3.4.0')
     })
 
     test('returns 0 for invalid input', () => {
@@ -262,19 +265,6 @@ describe('visualBuilder/serverSession', () => {
       })
     })
 
-    test('encodePreview posts handle and details to /editor/preview/encode', () => {
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve({ fragment: 'f' })
-      })
-      const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.clevertap-prod.com' })
-      return api.encodePreview('h', [{ url: 'u' }]).then((res) => {
-        expect(res.fragment).toBe('f')
-        expect(global.fetch.mock.calls[0][0]).toBe('https://eu1.clevertap-prod.com/editor/preview/encode')
-        expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({ handle: 'h', details: [{ url: 'u' }] })
-      })
-    })
-
     test('throws EditorApiError on non-OK response', () => {
       global.fetch = jest.fn().mockResolvedValue({
         ok: false,
@@ -372,25 +362,7 @@ describe('visualBuilder/serverSession', () => {
     })
   })
 
-  describe('buildPreviewUrl', () => {
-    test('builds the ctPreviewV2 URL from the editor URL', () => {
-      const url = buildPreviewUrl(
-        'https://shop.example.com/p?a=1&ctActionMode=ctBuilderV2#ctEditor=h&ctEvent=3',
-        'se+al/ed='
-      )
-      expect(url).toBe('https://shop.example.com/p?a=1&ctActionMode=ctPreviewV2#ctPreview=se%2Bal%2Fed%3D')
-      window.history.replaceState({}, '', '/x' + new URL(url).hash)
-      expect(readPreviewBlob()).toBe('se+al/ed=')
-    })
-
-    test('carries the customer hash route as ctHash', () => {
-      const url = buildPreviewUrl(
-        'https://shop.example.com/p?ctActionMode=ctBuilderV2#ctEditor=h&ctHash=' + encodeURIComponent('#/home?x=1'),
-        'sealed'
-      )
-      expect(url).toBe('https://shop.example.com/p?ctActionMode=ctPreviewV2#ctPreview=sealed&ctHash=%2Fhome%3Fx%3D1')
-    })
-
+  describe('sanitizeEditorSiteUrl with ctHash', () => {
     test('sanitizeEditorSiteUrl restores ctHash and drops our keys', () => {
       expect(sanitizeEditorSiteUrl('https://shop.example.com/?ctActionMode=ctBuilderV2#ctEditor=h&ctHash=%23%2Fhome'))
         .toBe('https://shop.example.com/#/home')
@@ -435,95 +407,6 @@ describe('visualBuilder/serverSession', () => {
       } finally {
         window.removeEventListener('hashchange', onHash)
       }
-    })
-  })
-
-  describe('createPreviewOpener', () => {
-    const originalOpen = window.open
-    let encodePreview
-    let pendingTab
-
-    beforeEach(() => {
-      pendingTab = { closed: false, location: { href: '' }, close: jest.fn(), opener: {} }
-      window.open = jest.fn(() => pendingTab)
-      encodePreview = jest.fn(() => Promise.resolve({ fragment: 'sealed' }))
-      window.history.replaceState({}, '', '/shop?ctActionMode=ctBuilderV2#ctEditor=h')
-    })
-
-    afterEach(() => {
-      window.open = originalOpen
-      window.history.replaceState({}, '', '/')
-    })
-
-    const opener = () => createPreviewOpener({ editorApi: { encodePreview }, handle: 'h', logger: { debug: jest.fn() } })
-
-    test('encodes the details and opens the preview in the tab opened on click', () => {
-      const details = [{ url: 'https://x.com', selectorData: [] }]
-      return opener()(details).then(({ url }) => {
-        expect(encodePreview).toHaveBeenCalledWith('h', details)
-        expect(window.open).toHaveBeenCalledTimes(1)
-        expect(window.open).toHaveBeenCalledWith('', '_blank')
-        expect(pendingTab.opener).toBeNull()
-        expect(url).toBe(`${window.location.origin}/shop?ctActionMode=ctPreviewV2#ctPreview=sealed`)
-        expect(pendingTab.location.href).toBe(url)
-      })
-    })
-
-    test('accepts { details } and an explicit page url', () => {
-      return opener()({ details: [] }, { url: 'https://shop.example.com/cart' }).then(({ url }) => {
-        expect(encodePreview).toHaveBeenCalledWith('h', [])
-        expect(url).toBe('https://shop.example.com/cart?ctActionMode=ctPreviewV2#ctPreview=sealed')
-      })
-    })
-
-    test('opens a new tab after the request when the early tab was blocked', () => {
-      const lateTab = { opener: {} }
-      window.open = jest.fn().mockReturnValueOnce(null).mockReturnValueOnce(lateTab)
-      return opener()([]).then(({ url }) => {
-        expect(window.open).toHaveBeenLastCalledWith(url, '_blank')
-        expect(lateTab.opener).toBeNull()
-      })
-    })
-
-    test('rejects when both tabs are blocked', () => {
-      window.open = jest.fn(() => null)
-      return opener()([]).then(
-        () => { throw new Error('expected reject') },
-        (err) => expect(err).toBeInstanceOf(EditorApiError)
-      )
-    })
-
-    test('rejects and closes the early tab when LC fails', () => {
-      encodePreview.mockReturnValue(Promise.reject(new EditorApiError(409, 'Session closed.')))
-      return opener()([]).then(
-        () => { throw new Error('expected reject') },
-        (err) => {
-          expect(err.status).toBe(409)
-          expect(pendingTab.close).toHaveBeenCalled()
-        }
-      )
-    })
-
-    test('rejects when LC returns no fragment', () => {
-      encodePreview.mockReturnValue(Promise.resolve({}))
-      return opener()([]).then(
-        () => { throw new Error('expected reject') },
-        (err) => {
-          expect(err).toBeInstanceOf(EditorApiError)
-          expect(pendingTab.close).toHaveBeenCalled()
-        }
-      )
-    })
-
-    test('rejects non-array details without calling LC or opening a tab', () => {
-      return opener()({ nope: true }).then(
-        () => { throw new Error('expected reject') },
-        (err) => {
-          expect(err.status).toBe(400)
-          expect(encodePreview).not.toHaveBeenCalled()
-          expect(window.open).not.toHaveBeenCalled()
-        }
-      )
     })
   })
 })

@@ -82,10 +82,6 @@ export function createEditorApi ({ accountId, apiBase, logger }) {
     },
     preview (blob) {
       return post('/editor/preview', { blob })
-    },
-    /** Seals in-session edits into a `#ctPreview` value (expires after 10 minutes). */
-    encodePreview (handle, details) {
-      return post('/editor/preview/encode', { handle, details })
     }
   }
 }

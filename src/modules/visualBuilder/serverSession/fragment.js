@@ -1,4 +1,4 @@
-import { WVE_FRAGMENT_KEYS, WVE_QUERY_PARAMS } from '../builder_constants'
+import { WVE_FRAGMENT_KEYS } from '../builder_constants'
 import { decompressFromBase64 } from './lzsDecompress'
 
 /**
@@ -108,22 +108,6 @@ export function sanitizeEditorSiteUrl (rawUrl) {
   } catch (_) {
     return rawUrl
   }
-}
-
-/**
- * Server-session preview URL for `siteUrl`: `?ctActionMode=ctPreviewV2#ctPreview=<fragment>`.
- * Same shape the dashboard builds, so `ctPreviewV2` has a single input format.
- */
-export function buildPreviewUrl (siteUrl, fragment) {
-  const url = new URL(sanitizeEditorSiteUrl(siteUrl))
-  const originalHash = url.hash.replace(/^#/, '')
-  url.searchParams.set('ctActionMode', WVE_QUERY_PARAMS.PREVIEW_V2)
-  let hash = `${WVE_FRAGMENT_KEYS.CT_PREVIEW}=${encodeURIComponent(fragment)}`
-  if (originalHash) {
-    hash += `&${WVE_FRAGMENT_KEYS.CT_HASH}=${encodeURIComponent(originalHash)}`
-  }
-  url.hash = hash
-  return url.toString()
 }
 
 /**
