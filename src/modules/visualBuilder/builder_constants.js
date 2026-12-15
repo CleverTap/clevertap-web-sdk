@@ -6,12 +6,9 @@ export const WVE_CLASS = {
   FLICKER_ID: 'wve-flicker-style'
 }
 export const WVE_QUERY_PARAMS = {
-  BUILDER: 'ctBuilder',
-  PREVIEW: 'ctBuilderPreview',
-  SDK_CHECK: 'ctBuilderSDKCheck',
-  /** Server-session Visual Editor (v2) — distinct from legacy postMessage `ctBuilder`. */
+  /** Server-session Visual Editor. The legacy `ctBuilder` opener mode is no longer supported. */
   BUILDER_V2: 'ctBuilderV2',
-  /** Server-session preview (v2) — distinct from legacy `ctBuilderPreview`. */
+  /** Server-session preview. The legacy `ctBuilderPreview` opener mode is no longer supported. */
   PREVIEW_V2: 'ctPreviewV2'
 }
 
@@ -21,8 +18,21 @@ export const WVE_FRAGMENT_KEYS = {
   /** Campaign event id — used to request eventProps from LC `/editor/meta`. */
   CT_EVENT: 'ctEvent',
   /** LZS-compressed recommendations JSON from the dashboard (when present). */
-  CT_RECS: 'ctRecs'
+  CT_RECS: 'ctRecs',
+  /**
+   * The customer page's own hash (e.g. `#/home`), URL-encoded. Our keys take over the
+   * fragment, so the original route travels here and is put back before the page renders.
+   */
+  CT_HASH: 'ctHash'
 }
+
+/**
+ * Query parameter on campaign preview URLs (`ctCustomHtmlPreview` / `ctWebPopupPreview`) with
+ * the opening dashboard's origin. The dashboard sends no cross-origin referrer, so this is where
+ * the preview's 'ready' message gets its target origin. Query, not fragment, so a customer hash
+ * route is left untouched.
+ */
+export const OPENER_ORIGIN_PARAM = 'ctOrigin'
 
 export const WVE_EDITOR = {
   ACCOUNT_HEADER: 'X-CleverTap-Account-Id',
@@ -30,7 +40,4 @@ export const WVE_EDITOR = {
   BRIDGE_KEY: '__CT_VISUAL_EDITOR_V2__'
 }
 
-export const WVE_URL_ORIGIN = {
-  CLEVERTAP: 'dashboard.clevertap.com',
-  LOCAL: 'localhost'
-}
+// Allowed postMessage origins (preview modes) live in ./dashboardOrigins.js
