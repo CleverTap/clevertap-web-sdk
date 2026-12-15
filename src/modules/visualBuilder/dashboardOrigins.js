@@ -1,4 +1,4 @@
-import { OPENER_ORIGIN_PARAM } from './builder_constants'
+import { OPENER_ORIGIN_PARAM } from '../../util/constants'
 
 /**
  * Origins that may talk to the SDK over window.postMessage in the campaign preview modes

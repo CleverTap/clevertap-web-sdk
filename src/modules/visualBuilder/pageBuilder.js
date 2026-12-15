@@ -126,6 +126,11 @@ function loadCSS () {
  */
 function loadOverlayScript (overlayPath, url, variant, details, personalisation, sessionOptions) {
   return new Promise((resolve, reject) => {
+    // Before the overlay module runs, so a build that reads window.opener at load time
+    // already gets the stand-in, not the dashboard tab.
+    if (sessionOptions?.serverSession && typeof sessionOptions.onSave === 'function') {
+      installOpenerSaveShim(sessionOptions.onSave)
+    }
     var script = document.createElement('script')
     script.type = 'module'
     script.src = overlayPath
@@ -207,8 +212,8 @@ export function installOpenerSaveShim (onSave) {
 }
 
 /**
- * When overlay still saves only via window.opener.postMessage (cross-origin, unpatchable),
- * also listen for same-window / bridge-driven saves. Overlay builds that honour `onSave` or
+ * Server-session save fallbacks besides `onSave`: fill in `bridge.save` if missing and listen
+ * for same-window saves. Saves posted to window.opener go through installOpenerSaveShim. Overlay builds that honour `onSave` or
  * `window.__CT_VISUAL_EDITOR_V2__.save` skip opener entirely.
  */
 function wrapOverlaySaveFallback (onSave) {
@@ -219,7 +224,6 @@ function wrapOverlaySaveFallback (onSave) {
   if (bridge && typeof bridge.save !== 'function') {
     bridge.save = onSave
   }
-  installOpenerSaveShim(onSave)
   window.addEventListener('message', (event) => {
     if (event.source !== window) {
       return

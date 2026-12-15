@@ -26,14 +26,6 @@ export const WVE_FRAGMENT_KEYS = {
   CT_HASH: 'ctHash'
 }
 
-/**
- * Query parameter on campaign preview URLs (`ctCustomHtmlPreview` / `ctWebPopupPreview`) with
- * the opening dashboard's origin. The dashboard sends no cross-origin referrer, so this is where
- * the preview's 'ready' message gets its target origin. Query, not fragment, so a customer hash
- * route is left untouched.
- */
-export const OPENER_ORIGIN_PARAM = 'ctOrigin'
-
 export const WVE_EDITOR = {
   ACCOUNT_HEADER: 'X-CleverTap-Account-Id',
   /** Exposed for lib-overlay to call when `onSave` is not yet wired into a deployed overlay build. */
