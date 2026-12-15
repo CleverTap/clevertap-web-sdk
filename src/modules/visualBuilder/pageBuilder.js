@@ -1,4 +1,4 @@
-import { CSS_PATH, OVERLAY_PATH, WVE_CLASS, WVE_EDITOR, WVE_QUERY_PARAMS, WVE_URL_ORIGIN } from './builder_constants'
+import { CSS_PATH, OVERLAY_PATH, WVE_CLASS, WVE_EDITOR, WVE_QUERY_PARAMS } from './builder_constants'
 import { updateFormData, updateElementCSS } from './dataUpdate'
 import { addScriptTo } from '../../util/campaignRender/utilities'
 import { $ct } from '../../util/storage'
@@ -8,105 +8,50 @@ import { startServerSessionBuilder, startServerSessionPreview } from './serverSe
 let logger = null
 
 /**
- * Entry for Visual Editor URL modes. Legacy modes (`ctBuilder` / `ctBuilderPreview` /
- * `ctBuilderSDKCheck`) keep window.opener + postMessage. Server-session modes
- * (`ctBuilderV2` / `ctPreviewV2`) talk to LC instead — both paths stay supported during rollout.
+ * Entry for Visual Editor URL modes. Only the server-session modes are supported:
+ * `ctBuilderV2` (editor) and `ctPreviewV2` (preview) authenticate with a signed handle in the
+ * URL fragment and talk to LC. Nothing is posted to window.opener, so the page URL is never
+ * exposed to whichever site opened the tab. Any other `ctActionMode` value is ignored.
  *
  * @param _logger logger instance
- * @param account Account instance (or legacy accountId string for SDK_CHECK)
+ * @param account Account instance (or an accountId string)
  */
 export const handleActionMode = (_logger, account) => {
   const searchParams = new URLSearchParams(window.location.search)
   const ctType = searchParams.get('ctActionMode')
   logger = _logger
-  const accountId = typeof account === 'string' ? account : account?.id
 
-  if (ctType) {
-    const parentWindow = window.opener
-    switch (ctType) {
-      case WVE_QUERY_PARAMS.BUILDER_V2:
-        logger.debug('open in visual builder mode (server session)')
-        startServerSessionBuilder({
-          account: typeof account === 'object' ? account : { id: accountId },
-          logger,
-          initialiseCTBuilder
-        }).catch((err) => {
-          logger.error('Visual editor server session failed to start', err)
-        })
-        break
-      case WVE_QUERY_PARAMS.PREVIEW_V2:
-        logger.debug('preview of visual editor (server session)')
-        startServerSessionPreview({
-          account: typeof account === 'object' ? account : { id: accountId },
-          logger,
-          renderVisualBuilder
-        }).catch((err) => {
-          logger.error('Visual editor server preview failed', err)
-        })
-        break
-      case WVE_QUERY_PARAMS.BUILDER:
-        logger.debug('open in visual builder mode')
-        window.addEventListener('message', handleMessageEvent, false)
-        if (parentWindow) {
-          parentWindow.postMessage({ message: 'builder', originUrl: window.location.href }, '*')
-        }
-        break
-      case WVE_QUERY_PARAMS.PREVIEW:
-        logger.debug('preview of visual editor')
-        window.addEventListener('message', handleMessageEvent, false)
-        if (parentWindow) {
-          parentWindow.postMessage({ message: 'preview', originUrl: window.location.href }, '*')
-        }
-        break
-      case WVE_QUERY_PARAMS.SDK_CHECK:
-        if (parentWindow) {
-          logger.debug('SDK version check')
-          const sdkVersion = '$$PACKAGE_VERSION$$'
-          parentWindow.postMessage({
-            message: 'SDKVersion',
-            accountId,
-            originUrl: window.location.href,
-            sdkVersion
-          },
-          '*'
-          )
-        }
-        break
-      default:
-        logger.debug(`unknown query param ${ctType}`)
-        break
-    }
-  }
-}
-
-const handleMessageEvent = (event) => {
-  if (event.data && isValidUrl(event.data.originUrl)) {
-    // Visual Editor is opened from only dashboard, while preview can be opened from both dashboard & Visual Editor
-    // therefore adding check for self origin
-    // Visual Editor can only be opened in their domain not inside dashboard
-
-    if (
-      !event.origin.endsWith(WVE_URL_ORIGIN.CLEVERTAP) &&
-      !event.origin.endsWith(window.location.origin)
-    ) {
-      return
-    }
-  } else {
+  if (!ctType) {
     return
   }
-  if (event.data.message === 'Dashboard') {
-    // handle personalisation
-    window.evtMaster = event.data.personalisation.evtMaster
-    initialiseCTBuilder(
-      event.data.url,
-      event.data.variant ?? null,
-      event.data.details ?? {},
-      event.data.personalisation
-    )
-  } else if (event.data.message === 'Overlay') {
-    renderVisualBuilder(event.data, true)
+  const sessionAccount = typeof account === 'object' && account !== null ? account : { id: account }
+  switch (ctType) {
+    case WVE_QUERY_PARAMS.BUILDER_V2:
+      logger.debug('open in visual builder mode (server session)')
+      startServerSessionBuilder({
+        account: sessionAccount,
+        logger,
+        initialiseCTBuilder
+      }).catch((err) => {
+        logger.error('Visual editor server session failed to start', err)
+      })
+      break
+    case WVE_QUERY_PARAMS.PREVIEW_V2:
+      logger.debug('preview of visual editor (server session)')
+      startServerSessionPreview({
+        account: sessionAccount,
+        logger,
+        renderVisualBuilder
+      }).catch((err) => {
+        logger.error('Visual editor server preview failed', err)
+      })
+      break
+    default:
+      logger.debug(`unknown query param ${ctType}`)
+      break
   }
 }
+
 /**
  * Initializes the Clevertap builder.
  * @param {string} url - The URL to initialize the builder.
@@ -181,6 +126,11 @@ function loadCSS () {
  */
 function loadOverlayScript (overlayPath, url, variant, details, personalisation, sessionOptions) {
   return new Promise((resolve, reject) => {
+    // Before the overlay module runs, so a build that reads window.opener at load time
+    // already gets the stand-in, not the dashboard tab.
+    if (sessionOptions?.serverSession && typeof sessionOptions.onSave === 'function') {
+      installOpenerSaveShim(sessionOptions.onSave)
+    }
     var script = document.createElement('script')
     script.type = 'module'
     script.src = overlayPath
@@ -220,8 +170,50 @@ function loadOverlayScript (overlayPath, url, variant, details, personalisation,
 }
 
 /**
- * When overlay still saves only via window.opener.postMessage (cross-origin, unpatchable),
- * also listen for same-window / bridge-driven saves. Overlay builds that honour `onSave` or
+ * Overlay builds without the onSave bridge save with
+ * `window.opener.postMessage({ message: 'Overlay', details, ... }, '*')`. In server-session mode
+ * the dashboard no longer listens for that, so the save would be lost (and the edits sent to
+ * whichever window opened the tab). Replace `window.opener` on this page with a stand-in that
+ * routes that save to LC instead. Other messages are dropped.
+ */
+export function installOpenerSaveShim (onSave) {
+  const shim = {
+    closed: false,
+    postMessage (data) {
+      let payload = data
+      if (typeof payload === 'string') {
+        try {
+          payload = JSON.parse(payload)
+        } catch (_) {
+          return
+        }
+      }
+      if (payload?.message === 'Overlay' && Array.isArray(payload.details)) {
+        onSave(payload).catch((err) => {
+          logger?.debug?.('Visual editor save via opener fallback failed', err)
+        })
+        return
+      }
+      logger?.debug?.('Visual editor: ignoring overlay message to window.opener')
+    }
+  }
+  try {
+    window.opener = shim
+  } catch (_) {
+    // ignore — try defineProperty below
+  }
+  if (window.opener !== shim) {
+    try {
+      Object.defineProperty(window, 'opener', { value: shim, configurable: true, writable: true })
+    } catch (_) {
+      logger?.debug?.('Visual editor: could not replace window.opener for the save fallback')
+    }
+  }
+}
+
+/**
+ * Server-session save fallbacks besides `onSave`: fill in `bridge.save` if missing and listen
+ * for same-window saves. Saves posted to window.opener go through installOpenerSaveShim. Overlay builds that honour `onSave` or
  * `window.__CT_VISUAL_EDITOR_V2__.save` skip opener entirely.
  */
 function wrapOverlaySaveFallback (onSave) {
@@ -485,15 +477,6 @@ function dispatchJsonData (targetingMsgJson, selector, isPreview = false) {
 
   const kvPairsEvent = new CustomEvent('CT_web_native_display_buider', { detail: inaObj })
   document.dispatchEvent(kvPairsEvent)
-}
-
-function isValidUrl (string) {
-  try {
-    const url = new URL(string)
-    return Boolean(url)
-  } catch (_err) {
-    return false
-  }
 }
 
 export function addAntiFlicker (antiFlicker) {
