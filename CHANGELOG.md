@@ -1,14 +1,12 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [3.4.0] 14th December 2026
-- Removed the legacy Visual Editor modes (`ctBuilder`, `ctBuilderPreview`, `ctBuilderSDKCheck`). The Visual Editor now runs only in server-session mode (`ctBuilderV2`, `ctPreviewV2`).
-- Custom HTML and Web Popup previews now post `ready` only to the opening CleverTap dashboard's origin (from the `ctOrigin` query parameter, else the referrer) instead of `'*'`, and accept messages only from https CleverTap dashboard hosts (`clevertap.com`, `clevertap-az.com`, `clevertap-jio.in`).
-- Visual Editor errors from the server are now shown for previews too, with friendly messages for server errors and non-JSON responses.
-- Custom HTML and Web Popup previews only accept the campaign payload from the window that opened them.
-- Visual Editor edit and preview keep the customer page's hash route (`ctHash`), so hash-routed sites open on the right page.
-- Visual Editor saves from overlay builds that post to `window.opener` are now routed to the server session instead of the opening tab.
-- Fixed Web Popup preview breaking SDK initialisation when the page has no referrer.
+## [3.4.0] 15th December 2026
+- Visual Editor now runs only in server-session mode (`ctBuilderV2`, `ctPreviewV2`); the legacy `ctBuilder`, `ctBuilderPreview` and `ctBuilderSDKCheck` modes are removed. Requires the matching dashboard release.
+- Custom HTML and Web Popup previews now exchange messages only with the CleverTap dashboard window that opened them.
+- Visual Editor edit and preview keep the page's hash route, so hash-routed sites open on the right page.
+- Visual Editor server errors are now shown for previews too, with clearer messages.
+- Fixed Web Popup preview stopping SDK initialisation when the page has no referrer.
 
 ## [3.3.1] 24th November 2026
 - Added server-side session support for Visual Editor (auth via signed handle; save/preview via LC APIs).
