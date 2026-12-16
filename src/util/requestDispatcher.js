@@ -1,5 +1,5 @@
 
-import { ARP_COOKIE, MAX_TRIES, USEIP_KEY, MAX_DELAY_FREQUENCY, PUSH_DELAY_MS, WZRK_FETCH, CT_EIT_FALLBACK, MUTE_EXPIRY_KEY, INITIAL_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS, OPTOUT_COOKIE_ENDSWITH } from './constants'
+import { ARP_COOKIE, MAX_TRIES, USEIP_KEY, MAX_DELAY_FREQUENCY, PUSH_DELAY_MS, WZRK_FETCH, CT_EIT_FALLBACK, MUTE_EXPIRY_KEY, INITIAL_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS, OPTOUT_COOKIE_ENDSWITH, LCOOKIE_NAME } from './constants'
 import { isValueValid, isString } from './datatypes'
 import { compressData } from './encoder'
 import { addToURL, getURLParam } from './url'
@@ -164,22 +164,47 @@ export default class RequestDispatcher {
     }
   }
 
+  sendWithLock (url, skipARP, sendOULFlag, evtName, eventKey, rn, retryAttempt = 0) {
+    const lockName = 'CT_EV_' + this.account.id + '_' + eventKey
+
+    if (typeof navigator === 'undefined' || !navigator.locks) {
+      this.#fireRequest(url, 1, skipARP, sendOULFlag, evtName)
+      return
+    }
+
+    navigator.locks.request(lockName, { ifAvailable: true }, async (lock) => {
+      if (!lock) {
+        this.logger.debug('Lock not available, skipping: ' + eventKey)
+        return
+      }
+
+      const backupMap = this.instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
+      if (!backupMap || typeof backupMap[rn] === 'undefined') {
+        this.logger.debug('Backup entry gone after lock acquire, skipping: ' + rn)
+        return
+      }
+
+      await this.#fireRequest(url, 1, skipARP, sendOULFlag, evtName, eventKey, rn, retryAttempt)
+    })
+  }
+
   // ANCHOR - Requests get fired from here
-  #fireRequest (url, tries, skipARP, sendOULFlag, evtName) {
+  #fireRequest (url, tries, skipARP, sendOULFlag, evtName, eventKey, rn, retryAttempt = 0) {
+    const originalUrl = url
     // Check if SDK is muted (for churned accounts) - drop request silently
     const muteExpiry = this.instanceManager.storage.readFromLSorCookie(MUTE_EXPIRY_KEY)
     if (muteExpiry && muteExpiry > 0 && Date.now() < muteExpiry) {
       const rn = parseInt(getURLParam(url, 'rn'))
       this.instanceManager.storage.removeBackup(rn, this.logger)
       this.logger.debug('Request dropped - SDK is muted until ' + new Date(muteExpiry).toISOString())
-      return
+      return Promise.resolve()
     }
 
     if (this.#dropRequestDueToOptOut()) {
       const rn = parseInt(getURLParam(url, 'rn'))
       this.instanceManager.storage.removeBackup(rn, this.logger)
       this.logger.debug('req dropped due to optout cookie: ' + this.device.gcookie)
-      return
+      return Promise.resolve()
     }
 
     // set a request in progress
@@ -199,9 +224,13 @@ export default class RequestDispatcher {
       if (!isValueValid(this.device.gcookie) && (this.instanceManager.state.globalCache.RESP_N < this.instanceManager.state.globalCache.REQ_N - 1)) {
         setTimeout(() => {
           this.logger.debug(`retrying fire request for url: ${url}, tries: ${this.networkRetryCount}`)
-          this.#fireRequest(url, undefined, skipARP, sendOULFlag)
+          if (eventKey) {
+            this.sendWithLock(originalUrl, skipARP, sendOULFlag, evtName, eventKey, rn, retryAttempt)
+          } else {
+            this.#fireRequest(url, undefined, skipARP, sendOULFlag)
+          }
         }, this.getDelayFrequency())
-        return
+        return Promise.resolve()
       }
     } else {
       // Skip retry for OUL requests -- they must be sent immediately since they
@@ -213,9 +242,13 @@ export default class RequestDispatcher {
         // if ongoing First Request is in progress, initiate retry
         setTimeout(() => {
           this.logger.debug(`retrying fire request for url: ${url}, tries: ${tries}`)
-          this.#fireRequest(url, tries + 1, skipARP, sendOULFlag)
+          if (eventKey) {
+            this.sendWithLock(originalUrl, skipARP, sendOULFlag, evtName, eventKey, rn, retryAttempt)
+          } else {
+            this.#fireRequest(url, tries + 1, skipARP, sendOULFlag)
+          }
         }, 50)
-        return
+        return Promise.resolve()
       }
     }
 
@@ -247,7 +280,7 @@ export default class RequestDispatcher {
     }
 
     // Prepare request with optional encryption
-    this.#prepareEncryptedRequest(url)
+    return this.#prepareEncryptedRequest(url)
       .then((requestConfig) => {
         // TODO: Try using Function constructor instead of appending script.
         var ctCbScripts = document.getElementsByClassName('ct-jp-cb')
@@ -260,19 +293,28 @@ export default class RequestDispatcher {
         // If fallback is active, use JSONP regardless of encryption setting
         const shouldUseJSONP = (!this.enableFetchApi && !this.enableEncryptionInTransit) || requestConfig.useFallback
         if (shouldUseJSONP) {
-          const s = document.createElement('script')
-          s.setAttribute('type', 'text/javascript')
-          s.setAttribute('src', requestConfig.url)
-          s.setAttribute('class', 'ct-jp-cb')
-          s.setAttribute('rel', 'nofollow')
-          s.async = true
-          s.onerror = () => {
-            this.#scheduleRetryViaJSONP(requestConfig.url)
-          }
-          document.getElementsByTagName('head')[0].appendChild(s)
-          this.logger.debug('req snt -> url: ' + requestConfig.url)
+          return new Promise((resolve) => {
+            const s = document.createElement('script')
+            s.setAttribute('type', 'text/javascript')
+            s.setAttribute('src', requestConfig.url)
+            s.setAttribute('class', 'ct-jp-cb')
+            s.setAttribute('rel', 'nofollow')
+            s.async = true
+            s.onload = () => resolve()
+            s.onerror = () => {
+              if (eventKey) {
+                this.#scheduleRetry(requestConfig.url, retryAttempt, (nextAttempt) => this.sendWithLock(originalUrl, skipARP, sendOULFlag, evtName, eventKey, rn, nextAttempt))
+              } else {
+                this.#scheduleRetryViaJSONP(requestConfig.url)
+              }
+              resolve()
+            }
+            document.getElementsByTagName('head')[0].appendChild(s)
+            this.logger.debug('req snt -> url: ' + requestConfig.url)
+          })
         } else {
-          this.handleFetchResponse(requestConfig.url, requestConfig.originalUrl)
+          const lockCtx = eventKey ? { url: originalUrl, skipARP, sendOULFlag, evtName, eventKey, rn, retryAttempt } : undefined
+          return this.handleFetchResponse(requestConfig.url, requestConfig.originalUrl, 0, lockCtx)
         }
       })
       .catch((error) => {
@@ -322,7 +364,7 @@ export default class RequestDispatcher {
     return url
   }
 
-  handleFetchResponse (encryptedUrl, originalUrl, retryCount = 0) {
+  handleFetchResponse (encryptedUrl, originalUrl, retryCount = 0, lockCtx = undefined) {
     const fetchOptions = {
       method: 'GET',
       headers: {
@@ -367,7 +409,7 @@ export default class RequestDispatcher {
             if (retryCount < 3) {
               this.logger.debug(`Retrying request due to 420 error, attempt ${retryCount + 1} of 3`)
               // Retry the same encrypted request
-              return this.handleFetchResponse(encryptedUrl, originalUrl, retryCount + 1)
+              return this.handleFetchResponse(encryptedUrl, originalUrl, retryCount + 1, lockCtx)
             } else {
               this.logger.error('Failed to decrypt payload after 3 retries')
               throw new Error('Failed to decrypt payload')
@@ -450,7 +492,11 @@ export default class RequestDispatcher {
             return
           } else if (error.message.includes('Network response was not ok')) {
             this.logger.error('Network response was not ok', error)
-            this.#scheduleRetryViaFetch(encryptedUrl, originalUrl, retryCount)
+            if (lockCtx) {
+              this.#scheduleRetry(encryptedUrl, lockCtx.retryAttempt, (nextAttempt) => this.sendWithLock(lockCtx.url, lockCtx.skipARP, lockCtx.sendOULFlag, lockCtx.evtName, lockCtx.eventKey, lockCtx.rn, nextAttempt))
+            } else {
+              this.#scheduleRetryViaFetch(encryptedUrl, originalUrl, retryCount)
+            }
             return
           }
         }
