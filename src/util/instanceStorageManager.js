@@ -441,12 +441,12 @@ export default class InstanceStorageManager {
   // Event backup / restore
   // ---------------------------------------------------------------
 
-  backupEvent (data, reqNo, logger) {
-    let backupArr = this.readFromLSorCookie(LCOOKIE_NAME)
+  backupEvent (data, reqNo, logger, eventKey) {
+    let backupArr = this.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupArr === 'undefined') {
       backupArr = {}
     }
-    backupArr[reqNo] = { q: data, ts: getNow() }
+    backupArr[reqNo] = { q: data, ts: getNow(), eid: eventKey }
     pruneBackupMap(backupArr, logger)
     this.saveToLSorCookie(LCOOKIE_NAME, backupArr)
     logger.debug(`stored in ${LCOOKIE_NAME} reqNo : ${reqNo} -> ${data}`)
@@ -466,7 +466,7 @@ export default class InstanceStorageManager {
   }
 
   removeBackup (respNo, logger) {
-    const backupMap = this.readFromLSorCookie(LCOOKIE_NAME)
+    const backupMap = this.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupMap !== 'undefined' && backupMap !== null && typeof backupMap[respNo] !== 'undefined') {
       logger.debug(`del event: ${respNo} data-> ${backupMap[respNo].q}`)
       delete backupMap[respNo]

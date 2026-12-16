@@ -12,6 +12,12 @@ import { pruneBackupMap } from '../util/backupQueue'
 // JSONP response routing collisions in _apiMap
 let _globalReqN = 0
 
+const _tabId = Math.random().toString(36).slice(2, 8)
+let _evtSeq = 0
+function createEventKey () {
+  return Date.now() + '-' + _tabId + '-' + (_evtSeq++)
+}
+
 export default class RequestManager {
   #logger
   #account
@@ -85,7 +91,8 @@ export default class RequestManager {
             if (window.$WZRK_WR && window.$WZRK_WR._apiMap && this.dispatcher && this.dispatcher.api) {
               window.$WZRK_WR._apiMap[parseInt(idx)] = this.dispatcher.api
             }
-            this.dispatcher.fireRequest(requestUrl)
+            const replayEid = backupEvent.eid || ('replay-' + createEventKey())
+            this.dispatcher.sendWithLock(requestUrl, false, isOULRequest, undefined, replayEid, idx)
           } else {
             this.#logger.error('Backup event is malformed.. removing from backup', backupEvent)
             this.#instanceManager.storage.removeBackup(idx, this.#logger)
@@ -93,7 +100,6 @@ export default class RequestManager {
         }
       }
     }
-    this.#instanceManager.storage.saveToLSorCookie(LCOOKIE_NAME, backupMap)
     this.processingBackup = false
     this.processedBackup = true
   }
@@ -193,7 +199,8 @@ export default class RequestManager {
 
     url = addToURL(url, 'rn', nextReqN)
     const data = url + '&i=' + now + '&sn=' + this.#seqNo
-    this.#instanceManager.storage.backupEvent(data, nextReqN, this.#logger)
+    const eventKey = createEventKey()
+    this.#instanceManager.storage.backupEvent(data, nextReqN, this.#logger, eventKey)
 
     // Mark as OUL if it's an OUL request
     if (sendOULFlag) {
@@ -218,7 +225,7 @@ export default class RequestManager {
       if (sendOULFlag) {
         this.#instanceManager.oulReqN = nextReqN
       }
-      this.dispatcher.fireRequest(data, false, sendOULFlag, evtName)
+      this.dispatcher.sendWithLock(data, false, sendOULFlag, evtName, eventKey, nextReqN)
     } else {
       this.#logger.debug(`Not fired due to override - ${this.#instanceManager.state.blockRequest} or clearCookie - ${this.#clearCookie} or OUL request in progress - ${this.#instanceManager.isOULInProgress}`)
     }
