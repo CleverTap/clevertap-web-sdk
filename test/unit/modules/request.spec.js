@@ -1,5 +1,5 @@
 import 'regenerator-runtime/runtime'
-import { OPTOUT_COOKIE_ENDSWITH } from '../../../src/util/constants'
+import { MUTE_EXPIRY_KEY, OPTOUT_COOKIE_ENDSWITH } from '../../../src/util/constants'
 import RequestManager from '../../../src/modules/request'
 import { isMuted } from '../../../src/util/storage'
 
@@ -42,6 +42,7 @@ const createMockInstanceManager = () => ({
 
 const createMockDispatcher = () => ({
   fireRequest: jest.fn(),
+  sendWithLock: jest.fn(),
   api: null,
   clearEITFallback: jest.fn()
 })
@@ -102,7 +103,67 @@ describe('modules/request', function () {
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
       // Opt-out is now checked in RequestDispatcher.#fireRequest, not in saveAndFireRequest
-      expect(mockDispatcher.fireRequest).toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalled()
+    })
+
+    test('should bind the opt-in flag to the next request only', () => {
+      mockInstanceManager.state.isOptInRequest = true
+
+      requestManager.saveAndFireRequest('http://x.com?d=optin', false)
+      requestManager.saveAndFireRequest('http://x.com?d=normal', false)
+
+      expect(mockInstanceManager.state.isOptInRequest).toBe(false)
+      expect(mockInstanceManager.storage.backupEvent.mock.calls[0][4]).toBe(true)
+      expect(mockInstanceManager.storage.backupEvent.mock.calls[1][4]).toBe(false)
+      expect(mockDispatcher.sendWithLock.mock.calls[0][4]).toEqual(expect.objectContaining({ isOptIn: true }))
+      expect(mockDispatcher.sendWithLock.mock.calls[1][4]).toEqual(expect.objectContaining({ isOptIn: false }))
+    })
+
+    test('should not leak the opt-in flag to the next request when the opt-in is muted', () => {
+      mockInstanceManager.state.isOptInRequest = true
+      mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => key === MUTE_EXPIRY_KEY ? Date.now() + 60000 : null)
+
+      requestManager.saveAndFireRequest('http://x.com?d=optin', false)
+
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
+      expect(mockInstanceManager.state.isOptInRequest).toBe(false)
+    })
+
+    test('should mark the send as unbacked when the backup write fails', () => {
+      mockInstanceManager.storage.backupEvent.mockReturnValue(false)
+
+      requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
+
+      expect(mockDispatcher.sendWithLock.mock.calls[0][4]).toEqual(expect.objectContaining({ isLiveSend: true, unbacked: true }))
+    })
+
+    test('should not mark the send as unbacked when the backup write succeeds', () => {
+      mockInstanceManager.storage.backupEvent.mockReturnValue(true)
+
+      requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
+
+      expect(mockDispatcher.sendWithLock.mock.calls[0][4]).toEqual(expect.objectContaining({ isLiveSend: true, unbacked: false }))
+    })
+
+    test('should pass the request own number as ownReqN', () => {
+      requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
+
+      const opts = mockDispatcher.sendWithLock.mock.calls[0][4]
+      expect(opts.ownReqN).toEqual(expect.any(Number))
+      expect(opts.ownReqN).toBe(opts.rn)
+    })
+
+    test('should mark the originating send as a live send', () => {
+      const built = buildRequestManager({ gcookie: 'abc123' })
+      requestManager = built.requestManager
+      mockDispatcher = built.mockDispatcher
+
+      requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
+
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith(
+        expect.any(String), false, false, 'evt',
+        expect.objectContaining({ eventKey: expect.any(String), isLiveSend: true })
+      )
     })
 
     test('should fire the request as normal when the gcookie does not end with the opt-out suffix', () => {
@@ -112,7 +173,7 @@ describe('modules/request', function () {
 
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalled()
     })
 
     test('should fire the request as normal when there is no gcookie yet', () => {
@@ -122,7 +183,7 @@ describe('modules/request', function () {
 
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalled()
     })
   })
 
@@ -136,7 +197,7 @@ describe('modules/request', function () {
 
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
       expect(mockInstanceManager.storage.backupEvent).not.toHaveBeenCalled()
     })
   })
@@ -150,7 +211,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
       expect(requestManager.processingBackup).toBe(true) // left untouched, previous run still owns it
     })
 
@@ -160,7 +221,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
       expect(requestManager.processedBackup).toBe(true)
     })
 
@@ -169,7 +230,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledWith('foo=bar')
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false })
       expect(requestManager.processingBackup).toBe(false)
     })
 
@@ -180,12 +241,8 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledWith('foo=bar&s=sess123')
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar&s=sess123', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false })
       expect(backupMap[1].q).toBe('foo=bar')
-      expect(mockInstanceManager.storage.saveToLSorCookie).toHaveBeenCalledWith(
-        'WZRK_L',
-        expect.objectContaining({ 1: expect.objectContaining({ q: 'foo=bar' }) })
-      )
     })
 
     test('should remove malformed backup events (missing q) instead of retrying them forever', () => {
@@ -195,7 +252,7 @@ describe('modules/request', function () {
       requestManager.processBackupEvents()
 
       expect(mockInstanceManager.storage.removeBackup).toHaveBeenCalledWith('1', expect.anything())
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
     })
 
     test('should only process OUL backups when oulOnly is true', () => {
@@ -208,8 +265,8 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents(true)
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledTimes(1)
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledWith('oul=1')
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('oul=1', false, true, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false })
     })
 
     test('should do nothing when there is no backup data', () => {
@@ -217,7 +274,81 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
+    })
+
+    test('should derive the same lock key for a legacy backup in every tab', () => {
+      const legacyMap = () => ({ 3: { q: 'a=1&i=1700000000&sn=0', ts: freshTs() } })
+      const tabA = buildRequestManager()
+      const tabB = buildRequestManager()
+      tabA.mockInstanceManager.storage.readFromLSorCookie.mockReturnValue(legacyMap())
+      tabB.mockInstanceManager.storage.readFromLSorCookie.mockReturnValue(legacyMap())
+
+      tabA.requestManager.processBackupEvents()
+      tabB.requestManager.processBackupEvents()
+
+      const keyA = tabA.mockDispatcher.sendWithLock.mock.calls[0][4].eventKey
+      const keyB = tabB.mockDispatcher.sendWithLock.mock.calls[0][4].eventKey
+      expect(keyA).toBe('legacy-3-1700000000')
+      expect(keyB).toBe(keyA)
+    })
+
+    test('should derive different lock keys for different legacy backups', () => {
+      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({
+        3: { q: 'a=1&i=1700000000&sn=0', ts: freshTs() },
+        4: { q: 'b=1&i=1700000000&sn=1', ts: freshTs() }
+      })
+
+      requestManager.processBackupEvents()
+
+      const keys = mockDispatcher.sendWithLock.mock.calls.map(c => c[4].eventKey)
+      expect(keys).toEqual(['legacy-3-1700000000', 'legacy-4-1700000000'])
+    })
+
+    test('should use the stored eid as the lock key when present', () => {
+      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({
+        3: { q: 'a=1&i=1700000000&sn=0', ts: freshTs(), eid: '1700000000123-abc123-0' }
+      })
+
+      requestManager.processBackupEvents()
+
+      expect(mockDispatcher.sendWithLock.mock.calls[0][4].eventKey).toBe('1700000000123-abc123-0')
+    })
+
+    test('should pass isOptIn flag from backup event to sendWithLock on replay', () => {
+      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({
+        1: { q: 'optin=1', ts: freshTs(), isOptIn: true }
+      })
+
+      requestManager.processBackupEvents()
+
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('optin=1', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: true })
+    })
+
+    test('should default isOptIn to false when not present in backup event', () => {
+      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({
+        1: { q: 'normal=1', ts: freshTs() }
+      })
+
+      requestManager.processBackupEvents()
+
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('normal=1', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false })
+    })
+
+    test('should continue processing remaining events when one throws', () => {
+      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({
+        1: { q: 'good=1', ts: freshTs() },
+        2: { q: 'good=2', ts: freshTs() }
+      })
+      mockDispatcher.sendWithLock
+        .mockImplementationOnce(() => { throw new Error('boom') })
+        .mockImplementationOnce(() => {})
+
+      requestManager.processBackupEvents()
+
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(2)
+      expect(requestManager.processingBackup).toBe(false)
+      expect(requestManager.processedBackup).toBe(true)
     })
 
     test('should not fire age-expired backups and persist the pruned map', () => {
@@ -230,12 +361,53 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledTimes(1)
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledWith('fresh=1')
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('fresh=1', false, undefined, undefined, { eventKey: expect.any(String), rn: '2', isOptIn: false })
       expect(mockInstanceManager.storage.saveToLSorCookie).toHaveBeenCalledWith(
         'WZRK_L',
         expect.not.objectContaining({ 1: expect.anything() })
       )
+    })
+  })
+
+  describe('backup reads skip the in-memory cache', () => {
+    // Another tab may have changed WZRK_L since this tab cached it
+    const cachedOrFresh = (cached, fresh) => (key, skipCache) => key === 'WZRK_L' ? (skipCache ? fresh : cached) : null
+
+    test('processBackupEvents replays only what is in storage now, not the cached map', () => {
+      const now = Math.floor(Date.now() / 1000)
+      const cached = { 1: { q: 'sent-by-other-tab', ts: now }, 2: { q: 'still-pending', ts: now } }
+      const fresh = { 2: { q: 'still-pending', ts: now } }
+      mockInstanceManager.storage.readFromLSorCookie.mockImplementation(cachedOrFresh(cached, fresh))
+
+      requestManager.processBackupEvents()
+
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('still-pending', false, undefined, undefined, expect.objectContaining({ rn: '2' }))
+    })
+
+    test('processBackupEvents does not write removed entries back when pruning', () => {
+      const now = Math.floor(Date.now() / 1000)
+      const cached = { 1: { q: 'sent-by-other-tab', ts: now }, 2: { q: 'expired', ts: 0 } }
+      const fresh = { 2: { q: 'expired', ts: 0 } }
+      mockInstanceManager.storage.readFromLSorCookie.mockImplementation(cachedOrFresh(cached, fresh))
+
+      requestManager.processBackupEvents()
+
+      expect(mockInstanceManager.storage.saveToLSorCookie).toHaveBeenCalledWith('WZRK_L', {})
+    })
+
+    test('saveAndFireRequest skips request numbers another tab has already stored', () => {
+      const fresh = {}
+      for (let i = 1; i <= 1000; i++) {
+        fresh[i] = { q: 'other-tab-' + i }
+      }
+      mockInstanceManager.storage.readFromLSorCookie.mockImplementation(cachedOrFresh(null, fresh))
+
+      requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
+
+      const reqN = mockInstanceManager.storage.backupEvent.mock.calls[0][1]
+      expect(reqN).toBeGreaterThan(1000)
     })
   })
 
@@ -246,7 +418,7 @@ describe('modules/request', function () {
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
       expect(mockInstanceManager.storage.backupEvent).toHaveBeenCalled()
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
     })
   })
 })
