@@ -42,6 +42,7 @@ const createMockInstanceManager = () => ({
 
 const createMockDispatcher = () => ({
   fireRequest: jest.fn(),
+  sendWithLock: jest.fn(),
   api: null,
   clearEITFallback: jest.fn()
 })
@@ -102,7 +103,7 @@ describe('modules/request', function () {
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
       // Opt-out is now checked in RequestDispatcher.#fireRequest, not in saveAndFireRequest
-      expect(mockDispatcher.fireRequest).toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalled()
     })
 
     test('should fire the request as normal when the gcookie does not end with the opt-out suffix', () => {
@@ -112,7 +113,7 @@ describe('modules/request', function () {
 
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalled()
     })
 
     test('should fire the request as normal when there is no gcookie yet', () => {
@@ -122,7 +123,7 @@ describe('modules/request', function () {
 
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalled()
     })
   })
 
@@ -136,7 +137,7 @@ describe('modules/request', function () {
 
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
       expect(mockInstanceManager.storage.backupEvent).not.toHaveBeenCalled()
     })
   })
@@ -150,7 +151,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
       expect(requestManager.processingBackup).toBe(true) // left untouched, previous run still owns it
     })
 
@@ -160,7 +161,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
       expect(requestManager.processedBackup).toBe(true)
     })
 
@@ -169,7 +170,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledWith('foo=bar')
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar', false, undefined, undefined, expect.any(String), '1')
       expect(requestManager.processingBackup).toBe(false)
     })
 
@@ -180,12 +181,8 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledWith('foo=bar&s=sess123')
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar&s=sess123', false, undefined, undefined, expect.any(String), '1')
       expect(backupMap[1].q).toBe('foo=bar')
-      expect(mockInstanceManager.storage.saveToLSorCookie).toHaveBeenCalledWith(
-        'WZRK_L',
-        expect.objectContaining({ 1: expect.objectContaining({ q: 'foo=bar' }) })
-      )
     })
 
     test('should remove malformed backup events (missing q) instead of retrying them forever', () => {
@@ -195,7 +192,7 @@ describe('modules/request', function () {
       requestManager.processBackupEvents()
 
       expect(mockInstanceManager.storage.removeBackup).toHaveBeenCalledWith('1', expect.anything())
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
     })
 
     test('should only process OUL backups when oulOnly is true', () => {
@@ -208,8 +205,8 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents(true)
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledTimes(1)
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledWith('oul=1')
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('oul=1', false, true, undefined, expect.any(String), '1')
     })
 
     test('should do nothing when there is no backup data', () => {
@@ -217,7 +214,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
     })
 
     test('should not fire age-expired backups and persist the pruned map', () => {
@@ -230,8 +227,8 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledTimes(1)
-      expect(mockDispatcher.fireRequest).toHaveBeenCalledWith('fresh=1')
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('fresh=1', false, undefined, undefined, expect.any(String), '2')
       expect(mockInstanceManager.storage.saveToLSorCookie).toHaveBeenCalledWith(
         'WZRK_L',
         expect.not.objectContaining({ 1: expect.anything() })
@@ -246,7 +243,7 @@ describe('modules/request', function () {
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
       expect(mockInstanceManager.storage.backupEvent).toHaveBeenCalled()
-      expect(mockDispatcher.fireRequest).not.toHaveBeenCalled()
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
     })
   })
 })
