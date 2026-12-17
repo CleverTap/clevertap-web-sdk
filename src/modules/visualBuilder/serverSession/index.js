@@ -230,7 +230,8 @@ export function startServerSessionBuilder ({ account, logger, initialiseCTBuilde
               .then(() => {
                 clearBridge()
                 // Session is done — drop the capability from the address bar / history entry.
-                restoreSiteUrl()
+                // The tab is closing, so don't wake the page's router.
+                restoreSiteUrl({ notifyRouter: false })
                 logger?.debug?.('Visual editor edits saved to dashboard session', sessionId)
                 try {
                   window.close()

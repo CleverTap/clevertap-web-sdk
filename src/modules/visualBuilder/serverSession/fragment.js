@@ -112,10 +112,13 @@ export function sanitizeEditorSiteUrl (rawUrl) {
 
 /**
  * Puts the customer's real URL back in the address bar: drops `ctActionMode` and our fragment
- * keys and restores the original hash from `ctHash`. If the hash changed, fires `hashchange`
- * and `popstate` so a router that already ran sees the real route.
+ * keys and restores the original hash from `ctHash`. If the hash changed (including to empty),
+ * fires `popstate` and `hashchange` so a hash router that already read our transport hash
+ * moves to the real route; `replaceState` alone notifies nobody.
+ * @param {{ notifyRouter?: boolean }} options - notifyRouter: false skips the events (e.g. the
+ *   editor tab after save, which only cleans its URL before closing)
  */
-export function restoreSiteUrl () {
+export function restoreSiteUrl ({ notifyRouter = true } = {}) {
   const oldURL = window.location.href
   const newURL = sanitizeEditorSiteUrl(oldURL)
   if (!newURL || newURL === oldURL) {
@@ -127,7 +130,7 @@ export function restoreSiteUrl () {
   } catch (_) {
     return
   }
-  if (window.location.hash === oldHash || !window.location.hash) {
+  if (!notifyRouter || window.location.hash === oldHash) {
     return
   }
   try {

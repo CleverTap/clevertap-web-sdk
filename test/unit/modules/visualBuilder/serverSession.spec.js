@@ -434,18 +434,44 @@ describe('visualBuilder/serverSession', () => {
       }
     })
 
-    test('without ctHash, clears our keys and fires no router events', () => {
-      window.history.replaceState({}, '', '/shop?ctActionMode=ctPreviewV2#ctPreview=x')
-      const onHash = jest.fn()
+    const routerEvents = (fn) => {
+      const events = []
+      const onHash = () => events.push('hashchange')
+      const onPop = () => events.push('popstate')
       window.addEventListener('hashchange', onHash)
+      window.addEventListener('popstate', onPop)
       try {
-        restoreSiteUrl()
-        expect(window.location.search).toBe('')
-        expect(window.location.hash).toBe('')
-        expect(onHash).not.toHaveBeenCalled()
+        fn()
       } finally {
         window.removeEventListener('hashchange', onHash)
+        window.removeEventListener('popstate', onPop)
       }
+      return events
+    }
+
+    test.each([
+      ['no ctHash', '/shop?ctActionMode=ctPreviewV2#ctPreview=x'],
+      ['an empty ctHash', '/shop?ctActionMode=ctPreviewV2#ctPreview=x&ctHash=']
+    ])('with %s, clears the hash and still notifies the router', (_name, url) => {
+      window.history.replaceState({}, '', url)
+      const events = routerEvents(() => restoreSiteUrl())
+      expect(window.location.search).toBe('')
+      expect(window.location.hash).toBe('')
+      expect(events).toEqual(['popstate', 'hashchange'])
+    })
+
+    test('fires nothing when only the query changes', () => {
+      window.history.replaceState({}, '', '/shop?a=1&ctActionMode=ctPreviewV2')
+      const events = routerEvents(() => restoreSiteUrl())
+      expect(window.location.pathname + window.location.search).toBe('/shop?a=1')
+      expect(events).toEqual([])
+    })
+
+    test('notifyRouter: false restores the URL without events', () => {
+      window.history.replaceState({}, '', '/shop?ctActionMode=ctBuilderV2#ctEditor=h&ctHash=%2Fhome')
+      const events = routerEvents(() => restoreSiteUrl({ notifyRouter: false }))
+      expect(window.location.pathname + window.location.search + window.location.hash).toBe('/shop#/home')
+      expect(events).toEqual([])
     })
   })
 })
