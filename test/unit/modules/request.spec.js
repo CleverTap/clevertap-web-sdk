@@ -370,6 +370,47 @@ describe('modules/request', function () {
     })
   })
 
+  describe('backup reads skip the in-memory cache', () => {
+    // Another tab may have changed WZRK_L since this tab cached it
+    const cachedOrFresh = (cached, fresh) => (key, skipCache) => key === 'WZRK_L' ? (skipCache ? fresh : cached) : null
+
+    test('processBackupEvents replays only what is in storage now, not the cached map', () => {
+      const now = Math.floor(Date.now() / 1000)
+      const cached = { 1: { q: 'sent-by-other-tab', ts: now }, 2: { q: 'still-pending', ts: now } }
+      const fresh = { 2: { q: 'still-pending', ts: now } }
+      mockInstanceManager.storage.readFromLSorCookie.mockImplementation(cachedOrFresh(cached, fresh))
+
+      requestManager.processBackupEvents()
+
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('still-pending', false, undefined, undefined, expect.objectContaining({ rn: '2' }))
+    })
+
+    test('processBackupEvents does not write removed entries back when pruning', () => {
+      const now = Math.floor(Date.now() / 1000)
+      const cached = { 1: { q: 'sent-by-other-tab', ts: now }, 2: { q: 'expired', ts: 0 } }
+      const fresh = { 2: { q: 'expired', ts: 0 } }
+      mockInstanceManager.storage.readFromLSorCookie.mockImplementation(cachedOrFresh(cached, fresh))
+
+      requestManager.processBackupEvents()
+
+      expect(mockInstanceManager.storage.saveToLSorCookie).toHaveBeenCalledWith('WZRK_L', {})
+    })
+
+    test('saveAndFireRequest skips request numbers another tab has already stored', () => {
+      const fresh = {}
+      for (let i = 1; i <= 1000; i++) {
+        fresh[i] = { q: 'other-tab-' + i }
+      }
+      mockInstanceManager.storage.readFromLSorCookie.mockImplementation(cachedOrFresh(null, fresh))
+
+      requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
+
+      const reqN = mockInstanceManager.storage.backupEvent.mock.calls[0][1]
+      expect(reqN).toBeGreaterThan(1000)
+    })
+  })
+
   describe('saveAndFireRequest - offline', () => {
     test('should backup the request without firing when offline', () => {
       mockInstanceManager.state.offline = true
