@@ -94,23 +94,49 @@ export function sanitizeEditorSiteUrl (rawUrl) {
     if (url.hash) {
       const raw = url.hash.charAt(0) === '#' ? url.hash.slice(1) : url.hash
       const params = new URLSearchParams(raw)
-      const hadEditorKey =
-        params.has(WVE_FRAGMENT_KEYS.CT_EDITOR) ||
-        params.has(WVE_FRAGMENT_KEYS.CT_PREVIEW) ||
-        params.has(WVE_FRAGMENT_KEYS.CT_EVENT) ||
-        params.has(WVE_FRAGMENT_KEYS.CT_RECS)
+      const transportKeys = Object.values(WVE_FRAGMENT_KEYS)
       // Leave customer hashes alone (`#top`, `#/spa/route`). Only rewrite when our
       // transport keys are present — URLSearchParams would otherwise turn `#top` into `#top=`.
-      if (hadEditorKey) {
-        params.delete(WVE_FRAGMENT_KEYS.CT_EDITOR)
-        params.delete(WVE_FRAGMENT_KEYS.CT_PREVIEW)
-        params.delete(WVE_FRAGMENT_KEYS.CT_EVENT)
-        params.delete(WVE_FRAGMENT_KEYS.CT_RECS)
-        url.hash = params.toString()
+      if (transportKeys.some((key) => params.has(key))) {
+        // `ctHash` carries the customer's original hash; put it back instead of our keys.
+        const originalHash = params.get(WVE_FRAGMENT_KEYS.CT_HASH)
+        transportKeys.forEach((key) => params.delete(key))
+        url.hash = originalHash != null ? originalHash : params.toString()
       }
     }
     return url.toString()
   } catch (_) {
     return rawUrl
+  }
+}
+
+/**
+ * Puts the customer's real URL back in the address bar: drops `ctActionMode` and our fragment
+ * keys and restores the original hash from `ctHash`. If the hash changed (including to empty),
+ * fires `popstate` and `hashchange` so a hash router that already read our transport hash
+ * moves to the real route; `replaceState` alone notifies nobody.
+ * @param {{ notifyRouter?: boolean }} options - notifyRouter: false skips the events (e.g. the
+ *   editor tab after save, which only cleans its URL before closing)
+ */
+export function restoreSiteUrl ({ notifyRouter = true } = {}) {
+  const oldURL = window.location.href
+  const newURL = sanitizeEditorSiteUrl(oldURL)
+  if (!newURL || newURL === oldURL) {
+    return
+  }
+  const oldHash = window.location.hash
+  try {
+    window.history.replaceState(window.history.state, '', newURL)
+  } catch (_) {
+    return
+  }
+  if (!notifyRouter || window.location.hash === oldHash) {
+    return
+  }
+  try {
+    window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
+    window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: window.location.href }))
+  } catch (_) {
+    // ignore — very old browsers without event constructors
   }
 }
