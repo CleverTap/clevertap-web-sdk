@@ -4,7 +4,7 @@ import { getNow } from '../util/datetime'
 import { compressData } from '../util/encoder'
 import RequestDispatcher from '../util/requestDispatcher'
 import { $ct } from '../util/storage'
-import { addToURL } from '../util/url'
+import { addToURL, getURLParam } from '../util/url'
 import { getCampaignObjForLc } from '../util/clevertap'
 import { pruneBackupMap } from '../util/backupQueue'
 
@@ -65,43 +65,52 @@ export default class RequestManager {
       this.#instanceManager.storage.saveToLSorCookie(LCOOKIE_NAME, backupMap)
     }
 
-    for (const idx in backupMap) {
-      if (backupMap.hasOwnProperty(idx)) {
-        const backupEvent = backupMap[idx]
+    try {
+      for (const idx in backupMap) {
+        if (backupMap.hasOwnProperty(idx)) {
+          try {
+            const backupEvent = backupMap[idx]
 
-        if (typeof backupEvent.fired !== 'undefined') {
-          continue
-        }
-
-        const isOULRequest = this.#instanceManager.storage.isBackupOUL(parseInt(idx))
-        const shouldProcess = oulOnly ? isOULRequest : true
-
-        if (shouldProcess) {
-          this.#logger.debug(`Processing ${isOULRequest ? 'OUL' : 'regular'} backup event : ${backupEvent.q}`)
-
-          if (typeof backupEvent.q !== 'undefined') {
-            // Use safe JSON parsing to prevent injection attacks
-            const session = safeJSONParse(this.#instanceManager.storage.readCookie(SCOOKIE_PREFIX), null)
-            // Keep stored backupEvent.q unchanged so session suffix is not persisted/duplicated on retry
-            let requestUrl = backupEvent.q
-            if (session?.s) {
-              requestUrl = requestUrl + '&s=' + session.s
+            if (typeof backupEvent.fired !== 'undefined') {
+              continue
             }
-            // Register in JSONP dispatcher so response routes to this instance
-            if (window.$WZRK_WR && window.$WZRK_WR._apiMap && this.dispatcher && this.dispatcher.api) {
-              window.$WZRK_WR._apiMap[parseInt(idx)] = this.dispatcher.api
+
+            const isOULRequest = this.#instanceManager.storage.isBackupOUL(parseInt(idx))
+            const shouldProcess = oulOnly ? isOULRequest : true
+
+            if (shouldProcess) {
+              this.#logger.debug(`Processing ${isOULRequest ? 'OUL' : 'regular'} backup event : ${backupEvent.q}`)
+
+              if (typeof backupEvent.q !== 'undefined') {
+                // Use safe JSON parsing to prevent injection attacks
+                const session = safeJSONParse(this.#instanceManager.storage.readCookie(SCOOKIE_PREFIX), null)
+                // Keep stored backupEvent.q unchanged so session suffix is not persisted/duplicated on retry
+                let requestUrl = backupEvent.q
+                if (session?.s) {
+                  requestUrl = requestUrl + '&s=' + session.s
+                }
+                // Register in JSONP dispatcher so response routes to this instance
+                if (window.$WZRK_WR && window.$WZRK_WR._apiMap && this.dispatcher && this.dispatcher.api) {
+                  window.$WZRK_WR._apiMap[parseInt(idx)] = this.dispatcher.api
+                }
+                // Entries from older SDKs have no eid; derive one from stored fields so every tab locks the same name
+                const replayEid = backupEvent.eid || ('legacy-' + idx + '-' + getURLParam(backupEvent.q, 'i'))
+                const replayIsOptIn = backupEvent.isOptIn || false
+                this.dispatcher.sendWithLock(requestUrl, false, isOULRequest, undefined, { eventKey: replayEid, rn: idx, isOptIn: replayIsOptIn })
+              } else {
+                this.#logger.error('Backup event is malformed.. removing from backup', backupEvent)
+                this.#instanceManager.storage.removeBackup(idx, this.#logger)
+              }
             }
-            const replayEid = backupEvent.eid || ('replay-' + createEventKey())
-            this.dispatcher.sendWithLock(requestUrl, false, isOULRequest, undefined, replayEid, idx)
-          } else {
-            this.#logger.error('Backup event is malformed.. removing from backup', backupEvent)
-            this.#instanceManager.storage.removeBackup(idx, this.#logger)
+          } catch (e) {
+            this.#logger.error('Error processing backup event', idx, e)
           }
         }
       }
+    } finally {
+      this.processingBackup = false
+      this.processedBackup = true
     }
-    this.processingBackup = false
-    this.processedBackup = true
   }
 
   addSystemDataToObject (dataObject, ignoreTrim) {
@@ -171,6 +180,10 @@ export default class RequestManager {
    * @param {Boolean} sendOULFlag - true in case of a On User Login request
    */
   saveAndFireRequest (url, override, sendOULFlag, evtName) {
+    // Consume the one-shot opt-in flag so it binds to the privacy request that set it
+    const isOptIn = this.#instanceManager.state.isOptInRequest
+    this.#instanceManager.state.isOptInRequest = false
+
     // Check if SDK is muted (for churned accounts) - drop request silently
     // Unlike offline mode, muted requests are NOT saved to backup
     const muteExpiry = this.#instanceManager.storage.readFromLSorCookie(MUTE_EXPIRY_KEY)
@@ -200,7 +213,7 @@ export default class RequestManager {
     url = addToURL(url, 'rn', nextReqN)
     const data = url + '&i=' + now + '&sn=' + this.#seqNo
     const eventKey = createEventKey()
-    this.#instanceManager.storage.backupEvent(data, nextReqN, this.#logger, eventKey)
+    const backedUp = this.#instanceManager.storage.backupEvent(data, nextReqN, this.#logger, eventKey, isOptIn)
 
     // Mark as OUL if it's an OUL request
     if (sendOULFlag) {
@@ -225,7 +238,7 @@ export default class RequestManager {
       if (sendOULFlag) {
         this.#instanceManager.oulReqN = nextReqN
       }
-      this.dispatcher.sendWithLock(data, false, sendOULFlag, evtName, eventKey, nextReqN)
+      this.dispatcher.sendWithLock(data, false, sendOULFlag, evtName, { eventKey, rn: nextReqN, ownReqN: nextReqN, isOptIn, isLiveSend: true, unbacked: !backedUp })
     } else {
       this.#logger.debug(`Not fired due to override - ${this.#instanceManager.state.blockRequest} or clearCookie - ${this.#clearCookie} or OUL request in progress - ${this.#instanceManager.isOULInProgress}`)
     }
