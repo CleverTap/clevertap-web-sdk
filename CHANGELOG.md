@@ -3,7 +3,7 @@ All notable changes to this project will be documented in this file.
 
 ## [3.4.0] 15th December 2026
 - Visual Editor now runs only in server-session mode (`ctBuilderV2`, `ctPreviewV2`); the legacy `ctBuilder`, `ctBuilderPreview` and `ctBuilderSDKCheck` modes are removed. Requires the matching dashboard release.
-- Custom HTML and Web Popup previews now exchange messages only with the CleverTap dashboard window that opened them.
+- Custom HTML and Web Popup previews now exchange messages only with the window that opened them: a CleverTap dashboard, or for Web Popup previews also the site itself.
 - Visual Editor edit and preview keep the page's hash route, so hash-routed sites open on the right page.
 - Visual Editor server errors are now shown for previews too, with clearer messages.
 - Fixed Web Popup preview stopping SDK initialisation when the page has no referrer.

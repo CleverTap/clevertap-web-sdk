@@ -231,9 +231,18 @@ describe('campaign preview modes post ready only to the dashboard opener', () =>
     expect(opener.postMessage).toHaveBeenCalledWith('ready', window.location.origin)
   })
 
-  test('web popup preview check does not throw when there is no referrer', () => {
+  test('web popup preview does not throw when there is no referrer', () => {
+    setReferrer('')
+    setUrl('/page?ctActionMode=ctWebPopupPreview')
+    expect(() => checkWebPopupPreview()).not.toThrow()
+    // No referrer and no ctOrigin: falls back to the page's own origin.
+    expect(opener.postMessage).toHaveBeenCalledWith('ready', window.location.origin)
+  })
+
+  test('web popup preview check ignores other modes without a referrer', () => {
     setReferrer('')
     setUrl('/page?ctActionMode=ctBuilderV2')
     expect(() => checkWebPopupPreview()).not.toThrow()
+    expect(opener.postMessage).not.toHaveBeenCalled()
   })
 })

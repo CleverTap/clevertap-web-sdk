@@ -213,8 +213,7 @@ export function installOpenerSaveShim (onSave) {
 
 /**
  * Server-session save fallbacks besides `onSave`: fill in `bridge.save` if missing and listen
- * for same-window saves. Saves posted to window.opener go through installOpenerSaveShim. Overlay builds that honour `onSave` or
- * `window.__CT_VISUAL_EDITOR_V2__.save` skip opener entirely.
+ * for same-window saves. Saves posted to window.opener go through installOpenerSaveShim.
  */
 function wrapOverlaySaveFallback (onSave) {
   if (typeof onSave !== 'function') {
