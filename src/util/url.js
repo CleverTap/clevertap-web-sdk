@@ -8,29 +8,30 @@ const decode = function (s) {
   return replacement
 }
 
+const getQuery = (url) => {
+  const queryIndex = url.indexOf('?')
+  const fragmentIndex = url.indexOf('#')
+  if (queryIndex === -1 || (fragmentIndex !== -1 && fragmentIndex < queryIndex)) return ''
+  return url.slice(queryIndex + 1, fragmentIndex === -1 ? undefined : fragmentIndex)
+}
+
 export const getURLParams = (url) => {
   const urlParams = {}
-  const idx = url.indexOf('?')
-
-  if (idx > 1) {
-    const uri = url.substring(idx + 1)
-    let match
-    const search = /([^&=]+)=?([^&]*)/g
-    match = search.exec(uri)
-    while (match) {
-      urlParams[decode(match[1])] = decode(match[2])
-      match = search.exec(uri)
-    }
+  const query = getQuery(url)
+  const search = /([^&=]+)=?([^&]*)/g
+  let match = search.exec(query)
+  while (match) {
+    urlParams[decode(match[1])] = decode(match[2])
+    match = search.exec(query)
   }
   return urlParams
 }
 
 export const getURLParam = (url, param) => {
   if (url === '' || param === '') return ''
-  const paramPrefix = url.includes(`?${param}=`) ? `?${param}=` : `&${param}=`
-  if (!url.includes(paramPrefix)) return ''
-  const paramValue = url.split(paramPrefix)[1].split('&')[0]
-  return decode(paramValue)
+  const prefix = `${param}=`
+  const match = getQuery(url).split('&').find(part => part.startsWith(prefix))
+  return match === undefined ? '' : decode(match.slice(prefix.length))
 }
 
 export const getDomain = (url) => {
