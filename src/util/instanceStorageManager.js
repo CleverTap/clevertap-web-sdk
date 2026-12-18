@@ -29,6 +29,9 @@ export default class InstanceStorageManager {
     // `{accountId}:{key}` (v3.2.0 - v3.2.1) and, for the default account, the bare key.
     this._legacyFallback = false
     this._prefixedFallback = false
+
+    // Keys whose last cookie write was dropped: storage is behind, so the cache holds the latest value
+    this._unsavedKeys = {}
   }
 
   /**
@@ -135,6 +138,7 @@ export default class InstanceStorageManager {
     }
     // Clear from in-memory cache so readFromLSorCookie doesn't return stale data
     delete this.globalCache[key]
+    delete this._unsavedKeys[key]
     if (!this._hasAccount()) {
       return false
     }
@@ -243,20 +247,31 @@ export default class InstanceStorageManager {
 
   saveToLSorCookie (property, value) {
     if (value == null || !this._hasAccount()) {
-      return
+      return false
     }
     try {
+      let saved = true
       if (this._isLocalStorageSupported()) {
         this.save(property, encodeURIComponent(JSON.stringify(value)))
       } else {
-        if (property === GCOOKIE_NAME) {
-          this.createCookie(property, encodeURIComponent(value), 0, window.location.hostname)
-        } else {
-          this.createCookie(property, encodeURIComponent(JSON.stringify(value)), 0, window.location.hostname)
-        }
+        const cookieValue = property === GCOOKIE_NAME
+          ? encodeURIComponent(value)
+          : encodeURIComponent(JSON.stringify(value))
+        this.createCookie(property, cookieValue, 0, window.location.hostname)
+        // Browsers silently drop oversized (>4KB) or blocked cookies; read back to detect it
+        saved = InstanceStorageManager._readRawCookie(this._scopedKey(property)) === cookieValue
       }
+      // Cache even when the cookie write failed: with no LS and no cookies it is the only store
       this.globalCache[property] = value
-    } catch (e) {}
+      if (saved) {
+        delete this._unsavedKeys[property]
+      } else {
+        this._unsavedKeys[property] = true
+      }
+      return saved
+    } catch (e) {
+      return false
+    }
   }
 
   // skipCache reads storage even when cached, e.g. when another tab may have written it
@@ -265,7 +280,8 @@ export default class InstanceStorageManager {
     if (!this._hasAccount()) {
       return undefined
     }
-    if (!skipCache && this.globalCache.hasOwnProperty(property)) {
+    // skipCache can't help when storage missed the last write: it would return an older value or nothing
+    if ((!skipCache || this._unsavedKeys[property]) && this.globalCache.hasOwnProperty(property)) {
       return this.globalCache[property]
     }
     if (this._isLocalStorageSupported()) {
@@ -441,15 +457,27 @@ export default class InstanceStorageManager {
   // Event backup / restore
   // ---------------------------------------------------------------
 
-  backupEvent (data, reqNo, logger) {
-    let backupArr = this.readFromLSorCookie(LCOOKIE_NAME)
+  /**
+   * @param {string} [optInUser] - for an opt-in request, the user who opted in (see getOptInUser)
+   */
+  backupEvent (data, reqNo, logger, eventKey, isOptIn = false, optInUser) {
+    let backupArr = this.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupArr === 'undefined') {
       backupArr = {}
     }
-    backupArr[reqNo] = { q: data, ts: getNow() }
+    const entry = { q: data, ts: getNow(), eid: eventKey }
+    if (isOptIn) {
+      entry.isOptIn = true
+      // Replay only bypasses opt-out for this same user (only opt-in entries carry it)
+      if (optInUser) {
+        entry.og = optInUser
+      }
+    }
+    backupArr[reqNo] = entry
     pruneBackupMap(backupArr, logger)
-    this.saveToLSorCookie(LCOOKIE_NAME, backupArr)
+    const saved = this.saveToLSorCookie(LCOOKIE_NAME, backupArr)
     logger.debug(`stored in ${LCOOKIE_NAME} reqNo : ${reqNo} -> ${data}`)
+    return saved && typeof backupArr[reqNo] !== 'undefined'
   }
 
   markBackupAsOUL (reqNo) {
@@ -465,9 +493,15 @@ export default class InstanceStorageManager {
     return oulRequests.includes(reqNo)
   }
 
-  removeBackup (respNo, logger) {
-    const backupMap = this.readFromLSorCookie(LCOOKIE_NAME)
+  // eventKey, when known, guards against deleting another tab's event stored under a reused rn
+  removeBackup (respNo, logger, eventKey) {
+    const backupMap = this.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupMap !== 'undefined' && backupMap !== null && typeof backupMap[respNo] !== 'undefined') {
+      const storedKey = backupMap[respNo] && backupMap[respNo].eid
+      if (eventKey && storedKey && storedKey !== eventKey) {
+        logger.debug(`keep event: ${respNo} now holds ${storedKey}, not ${eventKey}`)
+        return
+      }
       logger.debug(`del event: ${respNo} data-> ${backupMap[respNo].q}`)
       delete backupMap[respNo]
       this.saveToLSorCookie(LCOOKIE_NAME, backupMap)

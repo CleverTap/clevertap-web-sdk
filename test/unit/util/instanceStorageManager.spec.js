@@ -1,7 +1,7 @@
 import InstanceStorageManager from '../../../src/util/instanceStorageManager'
 import InstanceManager from '../../../src/util/instanceManager'
 import { Encryption } from '../../../src/modules/security/Encryption'
-import { BLOCK_REQUEST_COOKIE, GCOOKIE_NAME, META_COOKIE, SCOOKIE_PREFIX } from '../../../src/util/constants'
+import { BLOCK_REQUEST_COOKIE, GCOOKIE_NAME, LCOOKIE_NAME, META_COOKIE, SCOOKIE_PREFIX, WZRK_L_MAX_SIZE_BYTES } from '../../../src/util/constants'
 import { clearAllStorage } from './storageTestUtils'
 
 const createStorage = (accountId, isDefault = false) => new InstanceStorageManager(accountId, isDefault, new Encryption())
@@ -211,6 +211,185 @@ describe('util/instanceStorageManager', () => {
       expect(first.getMetaProp('sc')).toBe(5)
       expect(second.getMetaProp('sc')).toBe(1)
       expect(localStorage.getItem(META_COOKIE)).toBeNull()
+    })
+  })
+
+  describe('event backup', () => {
+    const logger = { debug: jest.fn() }
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    test('backupEvent stores who opted in with an opt-in entry only', () => {
+      const storage = createStorage('ACC-1', true)
+
+      storage.backupEvent('q=optin', 3, logger, 'eid-1', true, 'guid-A')
+      storage.backupEvent('q=normal', 4, logger, 'eid-2', false, 'guid-A')
+
+      const map = storage.readFromLSorCookie(LCOOKIE_NAME, true)
+      expect(map[3]).toEqual(expect.objectContaining({ isOptIn: true, og: 'guid-A' }))
+      expect(map[4].og).toBeUndefined()
+      expect(map[4].isOptIn).toBeUndefined()
+    })
+
+    test('backupEvent returns true when the entry is stored', () => {
+      const storage = createStorage('ACC-1', true)
+
+      expect(storage.backupEvent('q=1', 3, logger, 'eid-1')).toBe(true)
+      expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[3]).toEqual(expect.objectContaining({ q: 'q=1', eid: 'eid-1' }))
+    })
+
+    test('backupEvent returns false when the storage write throws', () => {
+      const storage = createStorage('ACC-1', true)
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('full', 'QuotaExceededError')
+      })
+
+      expect(storage.backupEvent('q=1', 3, logger, 'eid-1')).toBe(false)
+    })
+
+    test('backupEvent returns false when pruning evicts the new entry', () => {
+      const storage = createStorage('ACC-1', true)
+      const oversized = 'q=' + 'x'.repeat(WZRK_L_MAX_SIZE_BYTES)
+
+      expect(storage.backupEvent(oversized, 3, logger, 'eid-1')).toBe(false)
+    })
+
+    test('removeBackup keeps an entry that now holds a different event', () => {
+      const storage = createStorage('ACC-1', true)
+      storage.backupEvent('q=other', 3, logger, 'eid-other')
+
+      storage.removeBackup(3, logger, 'eid-mine')
+
+      expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[3]).toEqual(expect.objectContaining({ eid: 'eid-other' }))
+    })
+
+    test('removeBackup removes the entry when the event key matches', () => {
+      const storage = createStorage('ACC-1', true)
+      storage.backupEvent('q=1', 3, logger, 'eid-1')
+
+      storage.removeBackup(3, logger, 'eid-1')
+
+      expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[3]).toBeUndefined()
+    })
+
+    test('removeBackup removes by rn alone when no event key is known', () => {
+      const storage = createStorage('ACC-1', true)
+      storage.backupEvent('q=1', 3, logger, 'eid-1')
+
+      storage.removeBackup(3, logger)
+
+      expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[3]).toBeUndefined()
+    })
+
+    describe('cookie mode (no localStorage)', () => {
+      const cookieStorage = () => {
+        const storage = createStorage('ACC-1', true)
+        jest.spyOn(storage, '_isLocalStorageSupported').mockReturnValue(false)
+        return storage
+      }
+
+      test('backupEvent returns true when the cookie is written', () => {
+        const storage = cookieStorage()
+
+        expect(storage.backupEvent('q=1', 3, logger, 'eid-1')).toBe(true)
+        expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[3]).toEqual(expect.objectContaining({ q: 'q=1', eid: 'eid-1' }))
+      })
+
+      test('backupEvent returns false when the browser drops the cookie', () => {
+        const storage = cookieStorage()
+        // Browsers ignore cookies over ~4KB without throwing
+        jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+
+        expect(storage.backupEvent('q=1', 3, logger, 'eid-1')).toBe(false)
+      })
+
+      test('backupEvent returns false when the cookie keeps an older map', () => {
+        const storage = cookieStorage()
+        expect(storage.backupEvent('q=1', 3, logger, 'eid-1')).toBe(true)
+        jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+
+        expect(storage.backupEvent('q=2', 4, logger, 'eid-2')).toBe(false)
+        // Not in the cookie, but kept in memory so this page can still replay it
+        expect(storage.readCookie(LCOOKIE_NAME)).not.toContain('eid-2')
+        expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[4]).toEqual(expect.objectContaining({ eid: 'eid-2' }))
+      })
+
+      test('saveToLSorCookie still caches the value when the cookie write is dropped', () => {
+        const storage = cookieStorage()
+        jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+
+        expect(storage.saveToLSorCookie(GCOOKIE_NAME, 'guid-1')).toBe(false)
+        expect(storage.readFromLSorCookie(GCOOKIE_NAME)).toBe('guid-1')
+      })
+
+      describe('when cookie writes are dropped', () => {
+        const backupKeys = (storage) => Object.keys(storage.readFromLSorCookie(LCOOKIE_NAME, true) || {})
+
+        test('fresh reads keep every backed-up event instead of only the latest', () => {
+          const storage = cookieStorage()
+          jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+
+          storage.backupEvent('q=1', 1, logger, 'eid-1')
+          storage.backupEvent('q=2', 2, logger, 'eid-2')
+          storage.backupEvent('q=3', 3, logger, 'eid-3')
+
+          expect(backupKeys(storage)).toEqual(['1', '2', '3'])
+        })
+
+        test('fresh reads keep events that did not fit next to an older stored map', () => {
+          const storage = cookieStorage()
+          storage.backupEvent('q=1', 1, logger, 'eid-1')
+          jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+
+          storage.backupEvent('q=2', 2, logger, 'eid-2')
+          storage.backupEvent('q=3', 3, logger, 'eid-3')
+
+          expect(backupKeys(storage)).toEqual(['1', '2', '3'])
+        })
+
+        test('removeBackup still removes an event kept only in memory', () => {
+          const storage = cookieStorage()
+          jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+          storage.backupEvent('q=1', 1, logger, 'eid-1')
+          storage.backupEvent('q=2', 2, logger, 'eid-2')
+
+          storage.removeBackup(1, logger, 'eid-1')
+
+          expect(backupKeys(storage)).toEqual(['2'])
+        })
+
+        test('fresh reads go back to storage once a write succeeds', () => {
+          const storage = cookieStorage()
+          const dropWrites = jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+          storage.backupEvent('q=1', 1, logger, 'eid-1')
+          dropWrites.mockRestore()
+          storage.backupEvent('q=2', 2, logger, 'eid-2')
+
+          // Another tab removes event 1
+          storage.createCookie(LCOOKIE_NAME, encodeURIComponent(JSON.stringify({ 2: { q: 'q=2' } })), 0, window.location.hostname)
+
+          expect(backupKeys(storage)).toEqual(['2'])
+        })
+
+        test('remove clears the fallback so the key is read from storage again', () => {
+          const storage = cookieStorage()
+          jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+          storage.backupEvent('q=1', 1, logger, 'eid-1')
+
+          storage.remove(LCOOKIE_NAME)
+
+          expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)).toBeUndefined()
+        })
+      })
+
+      test('saveToLSorCookie returns true for a gcookie written as a cookie', () => {
+        const storage = cookieStorage()
+
+        expect(storage.saveToLSorCookie(GCOOKIE_NAME, 'guid-1')).toBe(true)
+        expect(storage.readFromLSorCookie(GCOOKIE_NAME, true)).toBe('guid-1')
+      })
     })
   })
 })
