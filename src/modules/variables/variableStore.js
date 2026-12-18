@@ -141,10 +141,8 @@ class VariableStore {
    * @param {Function} onFetchCallback - Callback function on fetch completion.
    */
   fetchVariables (onFetchCallback) {
+    this.#fetchCallback = typeof onFetchCallback === 'function' ? onFetchCallback : undefined
     this.#event.push(WZRK_FETCH, { t: 4 })
-    if (onFetchCallback && typeof onFetchCallback === 'function') {
-      this.#fetchCallback = onFetchCallback
-    }
   }
 
   mergeVariables (vars, abVariantInfo) {
@@ -158,14 +156,19 @@ class VariableStore {
       this.#abVariantInfo = abVariantInfo
     }
 
+    // Detach this response's callback before notifying user code, which may
+    // synchronously start another fetch.
+    const fetchCallback = this.#fetchCallback
+    this.#fetchCallback = undefined
+
     for (const name in this.#variables) {
       if (vars.hasOwnProperty(name)) {
         this.#variables[name].update(vars[name])
       }
     }
 
-    if (this.#fetchCallback) {
-      this.#fetchCallback()
+    if (fetchCallback) {
+      fetchCallback()
     }
 
     this.#runVariablesChangedCallback()
