@@ -551,6 +551,35 @@ describe('clevertap.js', function () {
       this.clevertap = new Clevertap()
     })
 
+    test.each([
+      '/#/landing?utm_source=email&utm_medium=newsletter&utm_campaign=winter',
+      '/#!/landing?utm_source=email&utm_medium=newsletter&utm_campaign=winter'
+    ])('should retain campaign attribution for hash-based routes (%s)', (url) => {
+      const previousUrl = window.location.href
+      getURLParams.mockImplementation(jest.requireActual('../../src/util/url').getURLParams)
+      try {
+        window.history.replaceState({}, '', url)
+        this.clevertap.pageChanged()
+        const data = JSON.parse(compressData.mock.calls[0][0])
+        expect(data).toMatchObject({ us: 'email', um: 'newsletter', uc: 'winter' })
+      } finally {
+        window.history.replaceState({}, '', previousUrl)
+      }
+    })
+
+    test('should use the standard query when a hash route is also present', () => {
+      const previousUrl = window.location.href
+      getURLParams.mockImplementation(jest.requireActual('../../src/util/url').getURLParams)
+      try {
+        window.history.replaceState({}, '', '/?utm_source=email#/landing?utm_source=other')
+        this.clevertap.pageChanged()
+        const data = JSON.parse(compressData.mock.calls[0][0])
+        expect(data.us).toBe('email')
+      } finally {
+        window.history.replaceState({}, '', previousUrl)
+      }
+    })
+
     test('should send ping request after 2 minutes when page count <= 3', () => {
       this.clevertap.pageChanged()
       jest.advanceTimersByTime(FIRST_PING_FREQ_IN_MILLIS)
