@@ -14,6 +14,18 @@ describe('util/url', function () {
       expect(urlParams).toMatchObject({})
     })
 
+    test('should exclude the URL fragment from query values', () => {
+      expect(getURLParams('https://example.com/?utm_source=email#details')).toEqual({ utm_source: 'email' })
+    })
+
+    test('should ignore query-like text in a URL fragment', () => {
+      expect(getURLParams('https://example.com/#details?utm_source=email')).toEqual({})
+    })
+
+    test('should support a query-only string and percent-encoded hashes', () => {
+      expect(getURLParams('?foo=a%23b&bar=hello+world')).toEqual({ foo: 'a#b', bar: 'hello world' })
+    })
+
     test('should return urlParams as key value', () => {
       const url = 'www.example.com/test?foo=abc&bar=test+user'
       const urlParams = getURLParams(url)
@@ -35,6 +47,19 @@ describe('util/url', function () {
       const url = 'www.example.com/test?foo=abc&bar=test+user'
       const value = getURLParam(url, param)
       expect(value).toBe(expectedValue)
+    })
+
+    test('should exclude the URL fragment from a query value', () => {
+      expect(getURLParam('https://example.com/?foo=a%23b#details', 'foo')).toBe('a#b')
+    })
+
+    test('should ignore query-like text in a URL fragment or path', () => {
+      expect(getURLParam('https://example.com/#details?foo=bar', 'foo')).toBe('')
+      expect(getURLParam('https://example.com/path&foo=bar', 'foo')).toBe('')
+    })
+
+    test('should preserve equals signs in values and the first repeated parameter', () => {
+      expect(getURLParam('?foo=a=b&foo=second', 'foo')).toBe('a=b')
     })
 
     test('should match the complete parameter name', () => {
