@@ -189,11 +189,17 @@ export default class RequestDispatcher {
       return
     }
 
-    // The lock callback runs later, but callers check blockRequest / isOULInProgress
-    // right away; set them now so requests made in the same tick are still held back.
-    // Skip an opted-out request: #fireRequest drops it, so nothing would clear the flags.
-    // (Muted requests never get here: saveAndFireRequest returns before sending.)
-    if (isLiveSend && !this.#dropRequestDueToOptOut(isOptIn)) {
+    // The lock callback runs later, and the app may switch user before it does (e.g. onUserLogin
+    // right after event.push). Decide opt-out now, as master did, so an opted-out user's event
+    // is never sent under the next user. (Muted requests never get here: saveAndFireRequest
+    // returns before sending.)
+    if (isLiveSend) {
+      if (this.#dropRequestDueToOptOut(isOptIn)) {
+        this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
+        this.logger.debug('req dropped due to optout cookie: ' + this.device.gcookie)
+        return
+      }
+      // Callers check these right away, so requests made in the same tick are still held back
       this.#setInFlightFlags(sendOULFlag)
     }
 
@@ -212,11 +218,13 @@ export default class RequestDispatcher {
         const entry = backupMap ? backupMap[rn] : undefined
         if (typeof entry === 'undefined') {
           this.logger.debug('Backup entry gone after lock acquire, skipping: ' + rn)
+          this.#releaseSkippedLogin(sendOULFlag, rn)
           return
         }
         // rn is only unique per tab: another tab may have reused it for a different event
         if (entry && entry.eid && entry.eid !== eventKey) {
           this.logger.debug('Backup entry ' + rn + ' now holds another event, skipping: ' + eventKey)
+          this.#releaseSkippedLogin(sendOULFlag, rn)
           return
         }
       }
@@ -244,6 +252,14 @@ export default class RequestDispatcher {
     }
   }
 
+  // Our login was dropped, or its entry is gone: no response will reach this tab to clear the flag.
+  // Keeps this tab's identity rather than reading another tab's from storage.
+  #releaseSkippedLogin (sendOULFlag, rn) {
+    if (sendOULFlag && this.instanceManager.isOULInProgress && String(this.instanceManager.oulReqN) === String(rn)) {
+      this.instanceManager.isOULInProgress = false
+    }
+  }
+
   // ANCHOR - Requests get fired from here
   #fireRequest (url, tries, skipARP, sendOULFlag, evtName, lockOpts = {}) {
     const { eventKey, isOptIn = false, retryAttempt = 0, ownReqN } = lockOpts
@@ -256,6 +272,9 @@ export default class RequestDispatcher {
       const rn = parseInt(getURLParam(url, 'rn'))
       this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
       this.logger.debug('Request dropped - SDK is muted until ' + new Date(muteExpiry).toISOString())
+      this.#releaseSkippedLogin(sendOULFlag, rn)
+      // Nothing is sent while muted, so no response would clear an identity block set for this request
+      this.instanceManager.state.blockRequest = false
       return Promise.resolve()
     }
 
@@ -263,6 +282,7 @@ export default class RequestDispatcher {
       const rn = parseInt(getURLParam(url, 'rn'))
       this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
       this.logger.debug('req dropped due to optout cookie: ' + this.device.gcookie)
+      this.#releaseSkippedLogin(sendOULFlag, rn)
       return Promise.resolve()
     }
 

@@ -29,6 +29,9 @@ export default class InstanceStorageManager {
     // `{accountId}:{key}` (v3.2.0 - v3.2.1) and, for the default account, the bare key.
     this._legacyFallback = false
     this._prefixedFallback = false
+
+    // Keys whose last cookie write was dropped: storage is behind, so the cache holds the latest value
+    this._unsavedKeys = {}
   }
 
   /**
@@ -135,6 +138,7 @@ export default class InstanceStorageManager {
     }
     // Clear from in-memory cache so readFromLSorCookie doesn't return stale data
     delete this.globalCache[key]
+    delete this._unsavedKeys[key]
     if (!this._hasAccount()) {
       return false
     }
@@ -259,6 +263,11 @@ export default class InstanceStorageManager {
       }
       // Cache even when the cookie write failed: with no LS and no cookies it is the only store
       this.globalCache[property] = value
+      if (saved) {
+        delete this._unsavedKeys[property]
+      } else {
+        this._unsavedKeys[property] = true
+      }
       return saved
     } catch (e) {
       return false
@@ -271,7 +280,8 @@ export default class InstanceStorageManager {
     if (!this._hasAccount()) {
       return undefined
     }
-    if (!skipCache && this.globalCache.hasOwnProperty(property)) {
+    // skipCache can't help when storage missed the last write: it would return an older value or nothing
+    if ((!skipCache || this._unsavedKeys[property]) && this.globalCache.hasOwnProperty(property)) {
       return this.globalCache[property]
     }
     if (this._isLocalStorageSupported()) {
@@ -447,7 +457,10 @@ export default class InstanceStorageManager {
   // Event backup / restore
   // ---------------------------------------------------------------
 
-  backupEvent (data, reqNo, logger, eventKey, isOptIn = false) {
+  /**
+   * @param {string} [optInUser] - for an opt-in request, the user who opted in (see getOptInUser)
+   */
+  backupEvent (data, reqNo, logger, eventKey, isOptIn = false, optInUser) {
     let backupArr = this.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupArr === 'undefined') {
       backupArr = {}
@@ -455,6 +468,10 @@ export default class InstanceStorageManager {
     const entry = { q: data, ts: getNow(), eid: eventKey }
     if (isOptIn) {
       entry.isOptIn = true
+      // Replay only bypasses opt-out for this same user (only opt-in entries carry it)
+      if (optInUser) {
+        entry.og = optInUser
+      }
     }
     backupArr[reqNo] = entry
     pruneBackupMap(backupArr, logger)

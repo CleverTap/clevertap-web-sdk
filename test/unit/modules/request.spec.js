@@ -47,7 +47,7 @@ const createMockDispatcher = () => ({
   clearEITFallback: jest.fn()
 })
 
-const buildRequestManager = (device = {}) => {
+const buildRequestManager = (device = {}, accountId = 'acc1') => {
   const mockInstanceManager = createMockInstanceManager()
   const mockDispatcher = createMockDispatcher()
 
@@ -57,7 +57,7 @@ const buildRequestManager = (device = {}) => {
       error: jest.fn(),
       wzrkError: {}
     },
-    account: { id: 'acc1', dataPostURL: 'https://x.com/a' },
+    account: { id: accountId, dataPostURL: 'https://x.com/a' },
     device: { gcookie: null, ...device },
     session: { getSessionCookieObject: jest.fn().mockReturnValue({ s: 's1' }) },
     isPersonalisationActive: () => false,
@@ -115,8 +115,19 @@ describe('modules/request', function () {
       expect(mockInstanceManager.state.isOptInRequest).toBe(false)
       expect(mockInstanceManager.storage.backupEvent.mock.calls[0][4]).toBe(true)
       expect(mockInstanceManager.storage.backupEvent.mock.calls[1][4]).toBe(false)
+      expect(mockInstanceManager.storage.backupEvent.mock.calls[1][5]).toBeUndefined()
       expect(mockDispatcher.sendWithLock.mock.calls[0][4]).toEqual(expect.objectContaining({ isOptIn: true }))
       expect(mockDispatcher.sendWithLock.mock.calls[1][4]).toEqual(expect.objectContaining({ isOptIn: false }))
+    })
+
+    test('should back up an opt-in with the user who opted in, without the opt-out suffix', () => {
+      const built = buildRequestManager({ gcookie: 'guid-A' + OPTOUT_COOKIE_ENDSWITH })
+      built.mockInstanceManager.state.globalCache = { REQ_N: 0, RESP_N: 0 }
+      built.mockInstanceManager.state.isOptInRequest = true
+
+      built.requestManager.saveAndFireRequest('http://x.com?d=optin', false)
+
+      expect(built.mockInstanceManager.storage.backupEvent.mock.calls[0][5]).toBe('guid-A')
     })
 
     test('should not leak the opt-in flag to the next request when the opt-in is muted', () => {
@@ -315,14 +326,29 @@ describe('modules/request', function () {
       expect(mockDispatcher.sendWithLock.mock.calls[0][4].eventKey).toBe('1700000000123-abc123-0')
     })
 
-    test('should pass isOptIn flag from backup event to sendWithLock on replay', () => {
-      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({
-        1: { q: 'optin=1', ts: freshTs(), isOptIn: true }
+    describe('opt-in replay', () => {
+      const replayOptIn = (currentGcookie, entry) => {
+        const built = buildRequestManager({ gcookie: currentGcookie })
+        built.mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({ 1: { q: 'optin=1', ts: freshTs(), isOptIn: true, ...entry } })
+        built.requestManager.processBackupEvents()
+        return built.mockDispatcher.sendWithLock.mock.calls[0][4].isOptIn
+      }
+
+      test('should keep the opt-in for the user who opted in, even while still opted out', () => {
+        expect(replayOptIn('guid-A' + OPTOUT_COOKIE_ENDSWITH, { og: 'guid-A' })).toBe(true)
       })
 
-      requestManager.processBackupEvents()
+      test('should keep the opt-in for that user once the opt-out suffix is gone', () => {
+        expect(replayOptIn('guid-A', { og: 'guid-A' })).toBe(true)
+      })
 
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('optin=1', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: true })
+      test('should not keep the opt-in under another user', () => {
+        expect(replayOptIn('guid-B' + OPTOUT_COOKIE_ENDSWITH, { og: 'guid-A' })).toBe(false)
+      })
+
+      test('should not keep the opt-in when the entry does not say who opted in', () => {
+        expect(replayOptIn('guid-A' + OPTOUT_COOKIE_ENDSWITH, {})).toBe(false)
+      })
     })
 
     test('should default isOptIn to false when not present in backup event', () => {
@@ -408,6 +434,138 @@ describe('modules/request', function () {
 
       const reqN = mockInstanceManager.storage.backupEvent.mock.calls[0][1]
       expect(reqN).toBeGreaterThan(1000)
+    })
+  })
+
+  describe('tab lock for login replays', () => {
+    const now = () => Math.floor(Date.now() / 1000)
+    let queryResult
+
+    // Each test uses its own account: the tab lock is taken once per account for the module's life
+    let accountSeq = 0
+    const build = () => {
+      const built = buildRequestManager({}, 'tab-acc-' + (accountSeq++))
+      built.mockInstanceManager.state.globalCache = { REQ_N: 0, RESP_N: 0 }
+      return built
+    }
+
+    beforeEach(() => {
+      queryResult = Promise.resolve({ held: [], pending: [] })
+      Object.defineProperty(global.navigator, 'locks', {
+        value: { request: jest.fn(() => new Promise(() => {})), query: jest.fn(() => queryResult) },
+        configurable: true
+      })
+    })
+
+    afterEach(() => {
+      delete global.navigator.locks
+    })
+
+    const flush = async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    }
+
+    // This tab's id, read from the event key it gives a new request
+    const ownTabId = (built) => {
+      built.requestManager.saveAndFireRequest('http://x.com?d=abc', true, false, 'evt')
+      return built.mockInstanceManager.storage.backupEvent.mock.calls[0][3].split('-')[1]
+    }
+
+    const withLoginBackup = (built, eid) => {
+      built.mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => key === 'WZRK_L' ? { 7: { q: 'login', ts: now(), eid } } : null)
+      built.mockInstanceManager.storage.isBackupOUL.mockImplementation((rn) => rn === 7)
+    }
+
+    test('saveAndFireRequest takes this tab\'s lock once, before backing up', () => {
+      const built = build()
+
+      built.requestManager.saveAndFireRequest('http://x.com?d=1', true, false, 'evt')
+      built.requestManager.saveAndFireRequest('http://x.com?d=2', true, false, 'evt')
+
+      const tabLockCalls = navigator.locks.request.mock.calls.filter(([name]) => name.startsWith('CT_TAB_'))
+      expect(tabLockCalls).toHaveLength(1)
+      expect(tabLockCalls[0][0]).toMatch(/^CT_TAB_tab-acc-\d+_/)
+      expect(navigator.locks.request.mock.invocationCallOrder[0]).toBeLessThan(built.mockInstanceManager.storage.backupEvent.mock.invocationCallOrder[0])
+    })
+
+    test('skips a login created by another tab that is still open', async () => {
+      const built = build()
+      withLoginBackup(built, '123-othertab-0')
+      const accountId = 'tab-acc-' + (accountSeq - 1)
+      queryResult = Promise.resolve({ held: [{ name: 'CT_TAB_' + accountId + '_othertab' }], pending: [] })
+
+      built.requestManager.processBackupEvents()
+      await flush()
+
+      expect(built.mockDispatcher.sendWithLock).not.toHaveBeenCalled()
+      expect(built.requestManager.processedBackup).toBe(true)
+      expect(built.requestManager.processingBackup).toBe(false)
+    })
+
+    test('skips it when that tab has only requested its lock so far', async () => {
+      const built = build()
+      const accountId = 'tab-acc-' + (accountSeq - 1)
+      withLoginBackup(built, '123-othertab-0')
+      queryResult = Promise.resolve({ held: [], pending: [{ name: 'CT_TAB_' + accountId + '_othertab' }] })
+
+      built.requestManager.processBackupEvents()
+      await flush()
+
+      expect(built.mockDispatcher.sendWithLock).not.toHaveBeenCalled()
+    })
+
+    test('replays a login whose tab has closed', async () => {
+      const built = build()
+      withLoginBackup(built, '123-othertab-0')
+
+      built.requestManager.processBackupEvents()
+      await flush()
+
+      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledWith('login', false, true, undefined, expect.objectContaining({ eventKey: '123-othertab-0', rn: '7' }))
+    })
+
+    test('replays everything when the open tabs cannot be listed', async () => {
+      const built = build()
+      withLoginBackup(built, '123-othertab-0')
+      queryResult = Promise.reject(new Error('query failed'))
+
+      built.requestManager.processBackupEvents()
+      await flush()
+
+      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+    })
+
+    test('replays this tab\'s own login without looking up open tabs', () => {
+      const built = build()
+      const tabId = ownTabId(built)
+      built.mockDispatcher.sendWithLock.mockClear()
+      withLoginBackup(built, '123-' + tabId + '-0')
+
+      built.requestManager.processBackupEvents()
+
+      expect(navigator.locks.query).not.toHaveBeenCalled()
+      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+    })
+
+    test('replays an older-SDK login (no event key) without looking up open tabs', () => {
+      const built = build()
+      withLoginBackup(built, undefined)
+
+      built.requestManager.processBackupEvents()
+
+      expect(navigator.locks.query).not.toHaveBeenCalled()
+      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+    })
+
+    test('replays another open tab\'s non-login events right away', () => {
+      const built = build()
+      withLoginBackup(built, '123-othertab-0')
+      built.mockInstanceManager.storage.isBackupOUL.mockReturnValue(false)
+
+      built.requestManager.processBackupEvents()
+
+      expect(navigator.locks.query).not.toHaveBeenCalled()
+      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledWith('login', false, false, undefined, expect.objectContaining({ rn: '7' }))
     })
   })
 
