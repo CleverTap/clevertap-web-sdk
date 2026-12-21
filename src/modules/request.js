@@ -1,5 +1,5 @@
-import { SCOOKIE_PREFIX, CAMP_COOKIE_NAME, CLEAR, EVT_PUSH, EV_COOKIE, FIRE_PUSH_UNREGISTERED, LCOOKIE_NAME, PUSH_SUBSCRIPTION_DATA, WEBPUSH_LS_KEY, MUTE_EXPIRY_KEY, OPTOUT_COOKIE_ENDSWITH } from '../util/constants'
-import { isObjectEmpty, isValueValid, removeUnsupportedChars, safeJSONParse } from '../util/datatypes'
+import { SCOOKIE_PREFIX, CAMP_COOKIE_NAME, CLEAR, EVT_PUSH, EV_COOKIE, FIRE_PUSH_UNREGISTERED, LCOOKIE_NAME, PUSH_SUBSCRIPTION_DATA, WEBPUSH_LS_KEY, MUTE_EXPIRY_KEY } from '../util/constants'
+import { getOptInUser, isObjectEmpty, isValueValid, removeUnsupportedChars, safeJSONParse } from '../util/datatypes'
 import { getNow } from '../util/datetime'
 import { compressData } from '../util/encoder'
 import RequestDispatcher from '../util/requestDispatcher'
@@ -27,14 +27,6 @@ function getEventTabId (eventKey) {
   return parts.length === 3 ? parts[1] : null
 }
 
-// The user behind a gcookie, the same before and after opting out (opting out appends ':OO')
-function getOptInUser (gcookie) {
-  if (!isValueValid(gcookie) || typeof gcookie !== 'string') {
-    return undefined
-  }
-  return gcookie.slice(-3) === OPTOUT_COOKIE_ENDSWITH ? gcookie.slice(0, -3) : gcookie
-}
-
 function getTabLockName (accountId, tabId) {
   return 'CT_TAB_' + accountId + '_' + tabId
 }
@@ -60,6 +52,8 @@ export default class RequestManager {
   #clearCookie = false
   #seqNo = 0
   #requestTime = 0
+  // Event keys of other tabs' logins this tab will replay once their tab closes
+  #loginsAwaitingTabClose = {}
   processingBackup = false
   processedBackup = false
 
@@ -101,7 +95,7 @@ export default class RequestManager {
     // response. Sent from here, this tab would take that login's identity. Only look up open tabs when needed.
     const hasOtherTabLogin = Object.keys(backupMap).some((idx) => {
       const tabId = getEventTabId(backupMap[idx] && backupMap[idx].eid)
-      return tabId && tabId !== _tabId && this.#instanceManager.storage.isBackupOUL(parseInt(idx))
+      return tabId && tabId !== _tabId && this.#instanceManager.storage.isBackupEntryOUL(backupMap[idx], idx)
     })
     if (!hasOtherTabLogin || typeof navigator === 'undefined' || !navigator.locks || !navigator.locks.query) {
       this.#replayBackups(backupMap, oulOnly, null)
@@ -127,42 +121,19 @@ export default class RequestManager {
               continue
             }
 
-            const isOULRequest = this.#instanceManager.storage.isBackupOUL(parseInt(idx))
+            const isOULRequest = this.#instanceManager.storage.isBackupEntryOUL(backupEvent, idx)
             const shouldProcess = oulOnly ? isOULRequest : true
 
             const creatorTabId = getEventTabId(backupEvent.eid)
             if (isOULRequest && openTabLocks && creatorTabId && creatorTabId !== _tabId &&
               openTabLocks.has(getTabLockName(this.#account.id, creatorTabId))) {
               this.#logger.debug(`Skipping login backup ${idx}: the tab that created it is still open`)
+              this.#replayWhenTabCloses(creatorTabId, idx, backupEvent.eid)
               continue
             }
 
             if (shouldProcess) {
-              this.#logger.debug(`Processing ${isOULRequest ? 'OUL' : 'regular'} backup event : ${backupEvent.q}`)
-
-              if (typeof backupEvent.q !== 'undefined') {
-                // Use safe JSON parsing to prevent injection attacks
-                const session = safeJSONParse(this.#instanceManager.storage.readCookie(SCOOKIE_PREFIX), null)
-                // Keep stored backupEvent.q unchanged so session suffix is not persisted/duplicated on retry
-                let requestUrl = backupEvent.q
-                if (session?.s) {
-                  requestUrl = requestUrl + '&s=' + session.s
-                }
-                // Register in JSONP dispatcher so response routes to this instance
-                if (window.$WZRK_WR && window.$WZRK_WR._apiMap && this.dispatcher && this.dispatcher.api) {
-                  window.$WZRK_WR._apiMap[parseInt(idx)] = this.dispatcher.api
-                }
-                // Entries from older SDKs have no eid; derive one from stored fields so every tab locks the same name
-                const replayEid = backupEvent.eid || ('legacy-' + idx + '-' + getURLParam(backupEvent.q, 'i'))
-                // An opt-in bypasses opt-out only for the user who opted in; under another user it is
-                // checked like any other request (and dropped if that user is opted out), as on master
-                const replayIsOptIn = backupEvent.isOptIn === true && isValueValid(backupEvent.og) &&
-                  backupEvent.og === getOptInUser(this.#device.gcookie)
-                this.dispatcher.sendWithLock(requestUrl, false, isOULRequest, undefined, { eventKey: replayEid, rn: idx, isOptIn: replayIsOptIn })
-              } else {
-                this.#logger.error('Backup event is malformed.. removing from backup', backupEvent)
-                this.#instanceManager.storage.removeBackup(idx, this.#logger)
-              }
+              this.#replayEntry(idx, backupEvent, isOULRequest)
             }
           } catch (e) {
             this.#logger.error('Error processing backup event', idx, e)
@@ -173,6 +144,57 @@ export default class RequestManager {
       this.processingBackup = false
       this.processedBackup = true
     }
+  }
+
+  #replayEntry (idx, backupEvent, isOULRequest) {
+    this.#logger.debug(`Processing ${isOULRequest ? 'OUL' : 'regular'} backup event : ${backupEvent.q}`)
+
+    if (typeof backupEvent.q === 'undefined') {
+      this.#logger.error('Backup event is malformed.. removing from backup', backupEvent)
+      this.#instanceManager.storage.removeBackup(idx, this.#logger)
+      return
+    }
+    // Use safe JSON parsing to prevent injection attacks
+    const session = safeJSONParse(this.#instanceManager.storage.readCookie(SCOOKIE_PREFIX), null)
+    // Keep stored backupEvent.q unchanged so session suffix is not persisted/duplicated on retry
+    let requestUrl = backupEvent.q
+    if (session?.s) {
+      requestUrl = requestUrl + '&s=' + session.s
+    }
+    // Register in JSONP dispatcher so response routes to this instance
+    if (window.$WZRK_WR && window.$WZRK_WR._apiMap && this.dispatcher && this.dispatcher.api) {
+      window.$WZRK_WR._apiMap[parseInt(idx)] = this.dispatcher.api
+    }
+    // Entries from older SDKs have no eid; derive one from stored fields so every tab locks the same name
+    const replayEid = backupEvent.eid || ('legacy-' + idx + '-' + getURLParam(backupEvent.q, 'i'))
+    // og is the user who opted in. The dispatcher checks it against the gcookie it sends with, since the
+    // app may switch user before the lock callback or a retry runs
+    this.dispatcher.sendWithLock(requestUrl, false, isOULRequest, undefined, {
+      eventKey: replayEid, rn: idx, isOptIn: backupEvent.isOptIn === true, optInUser: backupEvent.og
+    })
+  }
+
+  // processedBackup stops later passes on this page, so a skipped login would wait for the next page load
+  // (long on an SPA). Request the creator's tab lock once instead: the browser grants it when that tab closes or reloads.
+  #replayWhenTabCloses (creatorTabId, idx, eventKey) {
+    if (!eventKey || this.#loginsAwaitingTabClose[eventKey]) {
+      return
+    }
+    this.#loginsAwaitingTabClose[eventKey] = true
+    navigator.locks.request(getTabLockName(this.#account.id, creatorTabId), () => {
+      delete this.#loginsAwaitingTabClose[eventKey]
+      // The creator may have sent it before closing, or its rn may now hold another event
+      const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
+      const entry = backupMap ? backupMap[idx] : undefined
+      if (!entry || entry.eid !== eventKey) {
+        return
+      }
+      this.#logger.debug(`Replaying login backup ${idx}: the tab that created it has closed`)
+      // sendWithLock re-checks the entry under its event lock, so other tabs that waited don't send it again
+      this.#replayEntry(idx, entry, true)
+    }).catch(() => {
+      delete this.#loginsAwaitingTabClose[eventKey]
+    })
   }
 
   addSystemDataToObject (dataObject, ignoreTrim) {
@@ -277,9 +299,10 @@ export default class RequestManager {
     // Before the backup write, so other tabs never see this tab's entries without its lock
     holdTabLock(this.#account.id)
     const eventKey = createEventKey()
-    const backedUp = this.#instanceManager.storage.backupEvent(data, nextReqN, this.#logger, eventKey, isOptIn, isOptIn ? getOptInUser(this.#device.gcookie) : undefined)
+    const optInUser = isOptIn ? getOptInUser(this.#device.gcookie) : undefined
+    const backedUp = this.#instanceManager.storage.backupEvent(data, nextReqN, this.#logger, eventKey, isOptIn, optInUser, !!sendOULFlag)
 
-    // Mark as OUL if it's an OUL request
+    // Also recorded in OUL_REQUESTS, which older SDKs read
     if (sendOULFlag) {
       this.#instanceManager.storage.markBackupAsOUL(nextReqN)
     }
@@ -301,8 +324,9 @@ export default class RequestManager {
       }
       if (sendOULFlag) {
         this.#instanceManager.oulReqN = nextReqN
+        this.#instanceManager.oulEventKey = eventKey
       }
-      this.dispatcher.sendWithLock(data, false, sendOULFlag, evtName, { eventKey, rn: nextReqN, ownReqN: nextReqN, isOptIn, isLiveSend: true, unbacked: !backedUp })
+      this.dispatcher.sendWithLock(data, false, sendOULFlag, evtName, { eventKey, rn: nextReqN, ownReqN: nextReqN, isOptIn, optInUser, isLiveSend: true, unbacked: !backedUp })
     } else {
       this.#logger.debug(`Not fired due to override - ${this.#instanceManager.state.blockRequest} or clearCookie - ${this.#clearCookie} or OUL request in progress - ${this.#instanceManager.isOULInProgress}`)
     }

@@ -1,6 +1,6 @@
 
 import { ARP_COOKIE, MAX_TRIES, USEIP_KEY, MAX_DELAY_FREQUENCY, PUSH_DELAY_MS, WZRK_FETCH, CT_EIT_FALLBACK, MUTE_EXPIRY_KEY, INITIAL_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS, OPTOUT_COOKIE_ENDSWITH, LCOOKIE_NAME } from './constants'
-import { isValueValid, isString } from './datatypes'
+import { isValueValid, isString, getOptInUser } from './datatypes'
 import { compressData } from './encoder'
 import { addToURL, getURLParam } from './url'
 import encryptionInTransitInstance from './security/encryptionInTransit'
@@ -173,16 +173,24 @@ export default class RequestDispatcher {
   }
 
   /**
-   * @param {object} lockOpts - { eventKey, rn, ownReqN, isOptIn, isLiveSend, unbacked, retryAttempt, tries }
+   * @param {object} lockOpts - { eventKey, rn, ownReqN, isOptIn, optInUser, isLiveSend, unbacked, retryAttempt, tries, identity }
+   * identity: { gcookie, arp } recorded when a live send is created. If the app switches to another
+   * user before the lock callback or a retry runs (onUserLogin right after event.push), the send uses
+   * these instead of the new user's. Replays have none and use the current identity, as on master.
+   * optInUser: the user who opted in; retries carry it, and the opt-out bypass applies only while
+   * the gcookie a send uses still belongs to that user.
    * isLiveSend: the creating tab's first send; skips the backup re-read so a failed
    * backup write doesn't drop the event. Replays and retries must leave it false.
    * unbacked: the backup write failed, so no other tab can have the event; retries
    * skip the re-read too.
    */
   sendWithLock (url, skipARP, sendOULFlag, evtName, lockOpts = {}) {
-    const { eventKey, rn, isOptIn = false, isLiveSend = false, unbacked = false, retryAttempt = 0, tries = 1, ownReqN } = lockOpts
+    const { eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, unbacked = false, retryAttempt = 0, tries = 1, ownReqN } = lockOpts
+    if (isLiveSend) {
+      lockOpts = { ...lockOpts, identity: this.#recordIdentity(skipARP, sendOULFlag) }
+    }
     const lockName = 'CT_EV_' + this.account.id + '_' + eventKey
-    const sendWithoutLock = () => this.#fireRequest(url, tries, skipARP, sendOULFlag, evtName, { isOptIn, ownReqN })
+    const sendWithoutLock = () => this.#fireRequest(url, tries, skipARP, sendOULFlag, evtName, { isOptIn, optInUser, ownReqN, identity: lockOpts.identity, rn, eventKey })
 
     if (typeof navigator === 'undefined' || !navigator.locks) {
       sendWithoutLock()
@@ -194,13 +202,13 @@ export default class RequestDispatcher {
     // is never sent under the next user. (Muted requests never get here: saveAndFireRequest
     // returns before sending.)
     if (isLiveSend) {
-      if (this.#dropRequestDueToOptOut(isOptIn)) {
+      if (this.#dropRequestDueToOptOut(isOptIn, optInUser)) {
         this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
         this.logger.debug('req dropped due to optout cookie: ' + this.device.gcookie)
         return
       }
       // Callers check these right away, so requests made in the same tick are still held back
-      this.#setInFlightFlags(sendOULFlag)
+      this.#setInFlightFlags(sendOULFlag, rn, eventKey)
     }
 
     let callbackRan = false
@@ -218,13 +226,13 @@ export default class RequestDispatcher {
         const entry = backupMap ? backupMap[rn] : undefined
         if (typeof entry === 'undefined') {
           this.logger.debug('Backup entry gone after lock acquire, skipping: ' + rn)
-          this.#releaseSkippedLogin(sendOULFlag, rn)
+          this.#releaseSkippedLogin(sendOULFlag, eventKey)
           return
         }
         // rn is only unique per tab: another tab may have reused it for a different event
         if (entry && entry.eid && entry.eid !== eventKey) {
           this.logger.debug('Backup entry ' + rn + ' now holds another event, skipping: ' + eventKey)
-          this.#releaseSkippedLogin(sendOULFlag, rn)
+          this.#releaseSkippedLogin(sendOULFlag, eventKey)
           return
         }
       }
@@ -243,26 +251,54 @@ export default class RequestDispatcher {
 
   // blockRequest: with no gcookie yet, hold other requests until this one returns one
   // isOULInProgress: hold other requests until the login response sets the new identity
-  #setInFlightFlags (sendOULFlag) {
+  #setInFlightFlags (sendOULFlag, rn, eventKey) {
     if (!isValueValid(this.device.gcookie)) {
       this.instanceManager.state.blockRequest = true
     }
     if (sendOULFlag) {
+      // The login that opens the gate owns it, so its response (by rn) or a skip (by key) can close it.
+      // Replays need this: only live logins are registered in saveAndFireRequest. A login sent while
+      // another holds the gate leaves that one's registration alone.
+      if (!this.instanceManager.isOULInProgress && rn !== undefined && eventKey) {
+        this.instanceManager.oulReqN = parseInt(rn)
+        this.instanceManager.oulEventKey = eventKey
+      }
       this.instanceManager.isOULInProgress = true
     }
   }
 
   // Our login was dropped, or its entry is gone: no response will reach this tab to clear the flag.
   // Keeps this tab's identity rather than reading another tab's from storage.
-  #releaseSkippedLogin (sendOULFlag, rn) {
-    if (sendOULFlag && this.instanceManager.isOULInProgress && String(this.instanceManager.oulReqN) === String(rn)) {
+  // Matched by event key, not rn: a stale attempt for another tab's login under a reused rn must not clear it.
+  #releaseSkippedLogin (sendOULFlag, eventKey) {
+    if (sendOULFlag && this.instanceManager.isOULInProgress && eventKey &&
+      this.instanceManager.oulEventKey === eventKey) {
       this.instanceManager.isOULInProgress = false
+    }
+  }
+
+  // The identity a live send is created under. Logins carry neither gcookie nor ARP, and
+  // skipARP sends no stored ARP, so no ARP is recorded for them.
+  #recordIdentity (skipARP, sendOULFlag) {
+    return {
+      gcookie: this.device.gcookie,
+      arp: sendOULFlag || skipARP === true ? undefined : this.#readARP()
     }
   }
 
   // ANCHOR - Requests get fired from here
   #fireRequest (url, tries, skipARP, sendOULFlag, evtName, lockOpts = {}) {
-    const { eventKey, isOptIn = false, retryAttempt = 0, ownReqN } = lockOpts
+    const { eventKey, isOptIn = false, optInUser, retryAttempt = 0, ownReqN } = lockOpts
+    // The recorded identity is used only when the app has switched to another user since the request
+    // was made. For the same user the current gcookie and ARP are used, as on master, so a later
+    // opt-out (A -> A:OO) still drops it and retries don't send stale ARP. Recorded without a gcookie
+    // means this browser had no identity yet: use the one the first response sets.
+    const recorded = lockOpts.identity
+    const identity = recorded && isValueValid(recorded.gcookie) &&
+      getOptInUser(recorded.gcookie) !== getOptInUser(this.device.gcookie)
+      ? recorded
+      : null
+    const gcookie = identity ? identity.gcookie : this.device.gcookie
     const originalUrl = url
     // Own number, not REQ_N: after the async lock REQ_N may already count later requests
     const gateReqN = ownReqN ?? this.instanceManager.state.globalCache.REQ_N
@@ -272,22 +308,22 @@ export default class RequestDispatcher {
       const rn = parseInt(getURLParam(url, 'rn'))
       this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
       this.logger.debug('Request dropped - SDK is muted until ' + new Date(muteExpiry).toISOString())
-      this.#releaseSkippedLogin(sendOULFlag, rn)
+      this.#releaseSkippedLogin(sendOULFlag, eventKey)
       // Nothing is sent while muted, so no response would clear an identity block set for this request
       this.instanceManager.state.blockRequest = false
       return Promise.resolve()
     }
 
-    if (this.#dropRequestDueToOptOut(isOptIn)) {
+    if (this.#dropRequestDueToOptOut(isOptIn, optInUser, gcookie)) {
       const rn = parseInt(getURLParam(url, 'rn'))
       this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
-      this.logger.debug('req dropped due to optout cookie: ' + this.device.gcookie)
-      this.#releaseSkippedLogin(sendOULFlag, rn)
+      this.logger.debug('req dropped due to optout cookie: ' + gcookie)
+      this.#releaseSkippedLogin(sendOULFlag, eventKey)
       return Promise.resolve()
     }
 
     // Mute and opt-out are already checked above, so set the flags directly
-    this.#setInFlightFlags(sendOULFlag)
+    this.#setInFlightFlags(sendOULFlag, lockOpts.rn, eventKey)
     /**
      * if the gcookie is null
      * and the request is not the first request
@@ -297,7 +333,7 @@ export default class RequestDispatcher {
 
     if (evtName && evtName === WZRK_FETCH) {
       // New retry mechanism
-      if (!isValueValid(this.device.gcookie) && (this.instanceManager.state.globalCache.RESP_N < gateReqN - 1)) {
+      if (!isValueValid(gcookie) && (this.instanceManager.state.globalCache.RESP_N < gateReqN - 1)) {
         setTimeout(() => {
           this.logger.debug(`retrying fire request for url: ${url}, tries: ${this.networkRetryCount}`)
           if (eventKey) {
@@ -313,7 +349,7 @@ export default class RequestDispatcher {
       // Skip retry for OUL requests -- they must be sent immediately since they
       // establish the new user identity and will set the gcookie on response.
       if (!sendOULFlag &&
-        !isValueValid(this.device.gcookie) &&
+        !isValueValid(gcookie) &&
         (this.instanceManager.state.globalCache.RESP_N < gateReqN - 1) &&
         tries < MAX_TRIES) {
         // if ongoing First Request is in progress, initiate retry
@@ -331,11 +367,11 @@ export default class RequestDispatcher {
 
     // Login requests carry no gcookie or ARP; isOULInProgress is set in #setInFlightFlags
     if (!sendOULFlag) {
-      if (isValueValid(this.device.gcookie)) {
+      if (isValueValid(gcookie)) {
         // add gcookie to url
-        url = addToURL(url, 'gc', this.device.gcookie)
+        url = addToURL(url, 'gc', gcookie)
       }
-      url = this.#addARPToRequest(url, skipARP)
+      url = this.#addARPToRequest(url, skipARP, identity)
     }
 
     url = addToURL(url, 'tries', tries) // Add tries to URL
@@ -410,16 +446,19 @@ export default class RequestDispatcher {
     this.#fireRequest(url, 1, skipARP, sendOULFlag, evtName)
   }
 
-  #dropRequestDueToOptOut (isOptIn = false) {
-    if (this.instanceManager.state.isOptInRequest || !isValueValid(this.device.gcookie) || !isString(this.device.gcookie)) {
+  // gcookie: the one this attempt is sent with
+  #dropRequestDueToOptOut (isOptIn = false, optInUser, gcookie = this.device.gcookie) {
+    if (this.instanceManager.state.isOptInRequest || !isValueValid(gcookie) || !isString(gcookie)) {
       this.instanceManager.state.isOptInRequest = false
       return false
     }
-    // Per-request opt-in (carried through retries and replays); never touches the shared flag
-    if (isOptIn) {
+    // Per-request opt-in (carried through retries and replays); never touches the shared flag.
+    // It bypasses opt-out only for the user who opted in, with or without the ':OO' suffix: the app
+    // may have switched to another user since the request was made.
+    if (isOptIn && isValueValid(optInUser) && getOptInUser(gcookie) === optInUser) {
       return false
     }
-    return this.device.gcookie.slice(-3) === OPTOUT_COOKIE_ENDSWITH
+    return gcookie.slice(-3) === OPTOUT_COOKIE_ENDSWITH
   }
 
   /**
@@ -442,20 +481,40 @@ export default class RequestDispatcher {
     return addToURL(pageLoadUrl, USEIP_KEY, useIP ? 'true' : 'false')
   };
 
-  #addARPToRequest (url, skipResARP) {
+  // identity: recorded with a live send; its ARP is used as recorded, even when there was none
+  #addARPToRequest (url, skipResARP, identity) {
     if (skipResARP === true) {
       const _arp = {}
       _arp.skipResARP = true
       return addToURL(url, 'arp', compressData(JSON.stringify(_arp), this.logger))
     }
     if (this.instanceManager.storage._isLocalStorageSupported()) {
-      const arpData = this.instanceManager.storage.readFromLSorCookie(ARP_COOKIE)
-      if (arpData) {
-        delete arpData.d_e
+      let arpData
+      if (identity) {
+        arpData = identity.arp
+      } else {
+        arpData = this.instanceManager.storage.readFromLSorCookie(ARP_COOKIE)
+        if (arpData) {
+          delete arpData.d_e
+        }
       }
       return addToURL(url, 'arp', compressData(JSON.stringify(arpData), this.logger))
     }
     return url
+  }
+
+  // A copy without d_e, so later changes to the stored ARP don't reach a recorded identity
+  #readARP () {
+    if (!this.instanceManager.storage._isLocalStorageSupported()) {
+      return undefined
+    }
+    const arpData = this.instanceManager.storage.readFromLSorCookie(ARP_COOKIE)
+    if (!arpData || typeof arpData !== 'object') {
+      return arpData
+    }
+    const copy = { ...arpData }
+    delete copy.d_e
+    return copy
   }
 
   handleFetchResponse (encryptedUrl, originalUrl, retryCount = 0, lockCtx = undefined) {

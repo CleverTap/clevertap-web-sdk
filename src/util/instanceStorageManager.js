@@ -459,13 +459,17 @@ export default class InstanceStorageManager {
 
   /**
    * @param {string} [optInUser] - for an opt-in request, the user who opted in (see getOptInUser)
+   * @param {boolean} [isOUL] - a login request; stored on the entry so every tab reads it with the entry
    */
-  backupEvent (data, reqNo, logger, eventKey, isOptIn = false, optInUser) {
+  backupEvent (data, reqNo, logger, eventKey, isOptIn = false, optInUser, isOUL = false) {
     let backupArr = this.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupArr === 'undefined') {
       backupArr = {}
     }
     const entry = { q: data, ts: getNow(), eid: eventKey }
+    if (isOUL) {
+      entry.oul = true
+    }
     if (isOptIn) {
       entry.isOptIn = true
       // Replay only bypasses opt-out for this same user (only opt-in entries carry it)
@@ -491,6 +495,18 @@ export default class InstanceStorageManager {
   isBackupOUL (reqNo) {
     const oulRequests = this.getMetaProp('OUL_REQUESTS') || []
     return oulRequests.includes(reqNo)
+  }
+
+  /**
+   * Whether a backup entry is a login. Entries with an eid carry the marker themselves; OUL_REQUESTS
+   * is cached per tab, keyed by rn (unique only per tab) and never cleaned, so it is only read for
+   * entries written before the marker existed.
+   */
+  isBackupEntryOUL (entry, reqNo) {
+    if (entry && entry.eid) {
+      return entry.oul === true
+    }
+    return this.isBackupOUL(parseInt(reqNo))
   }
 
   // eventKey, when known, guards against deleting another tab's event stored under a reused rn

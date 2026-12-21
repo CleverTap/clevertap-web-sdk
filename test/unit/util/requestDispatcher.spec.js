@@ -1,5 +1,5 @@
 import 'regenerator-runtime/runtime'
-import { CT_EIT_FALLBACK, INITIAL_RETRY_DELAY_MS, LCOOKIE_NAME, MAX_RETRY_DELAY_MS, MAX_TRIES, MUTE_EXPIRY_KEY, OPTOUT_COOKIE_ENDSWITH, WZRK_FETCH } from '../../../src/util/constants'
+import { ARP_COOKIE, CT_EIT_FALLBACK, INITIAL_RETRY_DELAY_MS, LCOOKIE_NAME, MAX_RETRY_DELAY_MS, MAX_TRIES, MUTE_EXPIRY_KEY, OPTOUT_COOKIE_ENDSWITH, WZRK_FETCH } from '../../../src/util/constants'
 import { compressData } from '../../../src/util/encoder'
 import RequestDispatcher from '../../../src/util/requestDispatcher'
 import { addToURL, getURLParam } from '../../../src/util/url'
@@ -101,11 +101,37 @@ describe('util/requestDispatcher', function () {
           gcookie: '123' + OPTOUT_COOKIE_ENDSWITH
         }
         
-        dispatcher.sendWithLock('optin-request', true, false, 'evt', { eventKey: 'eid-123', rn: 1, isOptIn: true })
+        dispatcher.sendWithLock('optin-request', true, false, 'evt', { eventKey: 'eid-123', rn: 1, isOptIn: true, optInUser: '123' })
 
         const debugCalls = dispatcher.logger.debug.mock.calls.map(c => c[0])
         const wasDropped = debugCalls.some(msg => typeof msg === 'string' && msg.includes('req dropped due to optout'))
         expect(wasDropped).toBe(false)
+      })
+
+      const wasDropped = () => dispatcher.logger.debug.mock.calls.some(([msg]) => typeof msg === 'string' && msg.includes('req dropped due to optout'))
+
+      test('should keep an opt-in for its user once the opt-out suffix is gone', () => {
+        dispatcher.device = { gcookie: 'guid-A' }
+
+        dispatcher.sendWithLock('optin-request', true, false, 'evt', { eventKey: 'eid-123', rn: 1, isOptIn: true, optInUser: 'guid-A' })
+
+        expect(wasDropped()).toBe(false)
+      })
+
+      test('should drop an opt-in sent under another opted-out user', () => {
+        dispatcher.device = { gcookie: 'guid-B' + OPTOUT_COOKIE_ENDSWITH }
+
+        dispatcher.sendWithLock('optin-request', true, false, 'evt', { eventKey: 'eid-123', rn: 1, isOptIn: true, optInUser: 'guid-A' })
+
+        expect(wasDropped()).toBe(true)
+      })
+
+      test('should drop an opt-in with no recorded owner under an opted-out user', () => {
+        dispatcher.device = { gcookie: 'guid-A' + OPTOUT_COOKIE_ENDSWITH }
+
+        dispatcher.sendWithLock('optin-request', true, false, 'evt', { eventKey: 'eid-123', rn: 1, isOptIn: true })
+
+        expect(wasDropped()).toBe(true)
       })
     })
 
@@ -270,6 +296,111 @@ describe('util/requestDispatcher', function () {
         expect(mockInstanceManager.storage.removeBackup).toHaveBeenCalledWith(1, dispatcher.logger, 'eid-a')
       })
 
+      test('should send an opt-in as the user who made it when the app switches to another opted-out user before the lock', async () => {
+        dispatcher.device = { gcookie: 'guid-A' + OPTOUT_COOKIE_ENDSWITH }
+
+        dispatcher.sendWithLock('optin', false, false, undefined, { eventKey: 'eid-o', rn: 1, ownReqN: 1, isOptIn: true, optInUser: 'guid-A', isLiveSend: true })
+        dispatcher.device.gcookie = 'guid-B' + OPTOUT_COOKIE_ENDSWITH // onUserLogin to a cached, opted-out user
+        grants.forEach((grant) => grant())
+        await flushPromises()
+
+        expect(addToURL).toHaveBeenCalledWith(expect.any(String), 'gc', 'guid-A' + OPTOUT_COOKIE_ENDSWITH)
+        expect(addToURL).not.toHaveBeenCalledWith(expect.any(String), 'gc', 'guid-B' + OPTOUT_COOKIE_ENDSWITH)
+        expect(mockInstanceManager.storage.removeBackup).not.toHaveBeenCalled()
+      })
+
+      test('should send a live event as the user it was created under after a switch to a cached user', async () => {
+        dispatcher.device = { gcookie: 'guid-A' }
+
+        dispatcher.sendWithLock('evt', false, false, 'evt', { eventKey: 'eid-a', rn: 1, ownReqN: 1, isLiveSend: true })
+        dispatcher.device.gcookie = 'guid-B' // onUserLogin to a cached user, same tick
+        grants.forEach((grant) => grant())
+        await flushPromises()
+
+        expect(addToURL).toHaveBeenCalledWith(expect.any(String), 'gc', 'guid-A')
+        expect(addToURL).not.toHaveBeenCalledWith(expect.any(String), 'gc', 'guid-B')
+      })
+
+      test('should send a live event as the user it was created under after a switch to a new user', async () => {
+        dispatcher.device = { gcookie: 'guid-A' }
+        mockInstanceManager.state.globalCache = { REQ_N: 2, RESP_N: 0 }
+
+        dispatcher.sendWithLock('evt', false, false, 'evt', { eventKey: 'eid-a', rn: 1, ownReqN: 1, isLiveSend: true })
+        dispatcher.device.gcookie = null // onUserLogin for a new user clears the identity
+        grants.forEach((grant) => grant())
+        await flushPromises()
+
+        // Sent now with A's gcookie, not held waiting for the new user's
+        expect(addToURL).toHaveBeenCalledWith(expect.any(String), 'gc', 'guid-A')
+        expect(addToURL).toHaveBeenCalledWith(expect.any(String), 'tries', expect.anything())
+      })
+
+      test('should send a live event with the ARP it was created under after a user switch, without d_e', async () => {
+        dispatcher.device = { gcookie: 'guid-A' }
+        let arp = { user: 'A', d_e: 'x' }
+        mockInstanceManager.storage._isLocalStorageSupported = jest.fn().mockReturnValue(true)
+        mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => key === ARP_COOKIE ? arp : null)
+
+        dispatcher.sendWithLock('evt', false, false, 'evt', { eventKey: 'eid-a', rn: 1, ownReqN: 1, isLiveSend: true })
+        dispatcher.device.gcookie = 'guid-B'
+        arp = { user: 'B' }
+        grants.forEach((grant) => grant())
+        await flushPromises()
+
+        expect(compressData).toHaveBeenCalledWith(JSON.stringify({ user: 'A' }), expect.anything())
+        expect(compressData).not.toHaveBeenCalledWith(JSON.stringify({ user: 'B' }), expect.anything())
+      })
+
+      test('should send the current ARP when the user has not changed', async () => {
+        dispatcher.device = { gcookie: 'guid-A' }
+        let arp = { v: 1 }
+        mockInstanceManager.storage._isLocalStorageSupported = jest.fn().mockReturnValue(true)
+        mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => key === ARP_COOKIE ? arp : null)
+
+        dispatcher.sendWithLock('evt', false, false, 'evt', { eventKey: 'eid-a', rn: 1, ownReqN: 1, isLiveSend: true })
+        arp = { v: 2 } // another response updated ARP before the lock was granted
+        grants.forEach((grant) => grant())
+        await flushPromises()
+
+        expect(compressData).toHaveBeenCalledWith(JSON.stringify({ v: 2 }), expect.anything())
+        expect(compressData).not.toHaveBeenCalledWith(JSON.stringify({ v: 1 }), expect.anything())
+      })
+
+      test('should drop a live event when the same user opts out before the lock', async () => {
+        dispatcher.device = { gcookie: 'guid-A' }
+
+        dispatcher.sendWithLock('evt', false, false, 'evt', { eventKey: 'eid-a', rn: 1, ownReqN: 1, isLiveSend: true })
+        dispatcher.device.gcookie = 'guid-A' + OPTOUT_COOKIE_ENDSWITH // opt-out response for the same user
+        grants.forEach((grant) => grant())
+        await flushPromises()
+
+        expect(addToURL).not.toHaveBeenCalledWith(expect.any(String), 'tries', expect.anything())
+        expect(mockInstanceManager.storage.removeBackup).toHaveBeenCalledWith(expect.anything(), dispatcher.logger, 'eid-a')
+      })
+
+      test('should wait for the first gcookie when a live send was created without one', async () => {
+        mockInstanceManager.state.globalCache = { REQ_N: 2, RESP_N: 0 }
+
+        dispatcher.sendWithLock('second', false, false, 'evt', { eventKey: 'eid-2', rn: 2, ownReqN: 2, isLiveSend: true })
+        grants.forEach((grant) => grant())
+        await flushPromises()
+
+        expect(addToURL).not.toHaveBeenCalledWith(expect.any(String), 'tries', expect.anything())
+        jest.clearAllTimers() // the scheduled wait would otherwise fire in later tests
+      })
+
+      test('should send a replay with the current identity', async () => {
+        dispatcher.device = { gcookie: 'guid-A' }
+        mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => key === LCOOKIE_NAME ? { 1: { q: 'evt', eid: 'eid-r' } } : null)
+
+        dispatcher.sendWithLock('evt', false, false, undefined, { eventKey: 'eid-r', rn: 1 })
+        dispatcher.device.gcookie = 'guid-B'
+        grants.forEach((grant) => grant())
+        await flushPromises()
+
+        expect(addToURL).toHaveBeenCalledWith(expect.any(String), 'gc', 'guid-B')
+      })
+
       test('should send only once the lock is granted', async () => {
         dispatcher.device = { gcookie: 'abc' }
 
@@ -381,6 +512,7 @@ describe('util/requestDispatcher', function () {
         dispatcher.device = { gcookie: 'abc', refreshGuid: jest.fn() }
         mockInstanceManager.isOULInProgress = true
         mockInstanceManager.oulReqN = 5
+        mockInstanceManager.oulEventKey = 'eid-login'
         getURLParam.mockImplementation((url, key) => key === 'rn' ? '5' : '')
       })
 
@@ -427,12 +559,93 @@ describe('util/requestDispatcher', function () {
         expect(mockInstanceManager.isOULInProgress).toBe(true)
       })
 
+      test('should keep waiting when a stale attempt for another login skips under the same rn', () => {
+        // Another tab's old login at rn 5 was acknowledged, and this tab reused 5 for its own login
+        backupWith({ 5: { q: 'login', eid: 'eid-login' } })
+
+        dispatcher.sendWithLock('stale-login', false, true, undefined, { eventKey: 'eid-stale', rn: 5 })
+
+        expect(mockInstanceManager.isOULInProgress).toBe(true)
+      })
+
+      test('should keep waiting when a stale login under the same rn is dropped as muted', () => {
+        mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => {
+          if (key === MUTE_EXPIRY_KEY) return Date.now() + 60000
+          return key === LCOOKIE_NAME ? { 5: { q: 'login', eid: 'eid-stale' } } : null
+        })
+
+        dispatcher.sendWithLock('stale-login', false, true, undefined, { eventKey: 'eid-stale', rn: 5 })
+
+        expect(mockInstanceManager.isOULInProgress).toBe(true)
+      })
+
+      test('should register a replayed login as the owner when it opens the gate', () => {
+        mockInstanceManager.isOULInProgress = false
+        backupWith({ 7: { q: 'login', eid: 'eid-replayed', oul: true } })
+
+        dispatcher.sendWithLock('login', false, true, undefined, { eventKey: 'eid-replayed', rn: '7' })
+
+        expect(mockInstanceManager.isOULInProgress).toBe(true)
+        expect(mockInstanceManager.oulReqN).toBe(7)
+        expect(mockInstanceManager.oulEventKey).toBe('eid-replayed')
+      })
+
+      test('should not take over the gate from a login already in progress', () => {
+        backupWith({ 7: { q: 'login', eid: 'eid-replayed', oul: true } })
+
+        dispatcher.sendWithLock('login', false, true, undefined, { eventKey: 'eid-replayed', rn: '7' })
+
+        expect(mockInstanceManager.isOULInProgress).toBe(true)
+        expect(mockInstanceManager.oulReqN).toBe(5)
+        expect(mockInstanceManager.oulEventKey).toBe('eid-login')
+      })
+
+      test('should release a registered replayed login that is later dropped', () => {
+        mockInstanceManager.isOULInProgress = false
+        backupWith({ 7: { q: 'login', eid: 'eid-replayed', oul: true } })
+        dispatcher.sendWithLock('login', false, true, undefined, { eventKey: 'eid-replayed', rn: '7' })
+
+        // Its retry finds the entry gone (another tab acknowledged it)
+        backupWith({})
+        dispatcher.sendWithLock('login', false, true, undefined, { eventKey: 'eid-replayed', rn: '7' })
+
+        expect(mockInstanceManager.isOULInProgress).toBe(false)
+      })
+
       test('should keep waiting when a skipped request is not a login', () => {
         backupWith({})
 
         dispatcher.sendWithLock('event', false, false, 'evt', { eventKey: 'eid-evt', rn: 5 })
 
         expect(mockInstanceManager.isOULInProgress).toBe(true)
+      })
+
+      test('should register a replayed login when the browser has no Web Locks', () => {
+        delete global.navigator.locks
+        mockInstanceManager.isOULInProgress = false
+        backupWith({ 7: { q: 'login', eid: 'eid-replayed', oul: true } })
+
+        dispatcher.sendWithLock('login', false, true, undefined, { eventKey: 'eid-replayed', rn: '7' })
+
+        expect(mockInstanceManager.isOULInProgress).toBe(true)
+        expect(mockInstanceManager.oulReqN).toBe(7)
+        expect(mockInstanceManager.oulEventKey).toBe('eid-replayed')
+      })
+
+      test('should register a replayed login when the lock request fails', async () => {
+        Object.defineProperty(global.navigator, 'locks', {
+          value: { request: jest.fn(() => Promise.reject(new DOMException('opaque origin', 'SecurityError'))) },
+          configurable: true
+        })
+        mockInstanceManager.isOULInProgress = false
+        backupWith({ 7: { q: 'login', eid: 'eid-replayed', oul: true } })
+
+        dispatcher.sendWithLock('login', false, true, undefined, { eventKey: 'eid-replayed', rn: '7' })
+        await flushPromises()
+
+        expect(mockInstanceManager.isOULInProgress).toBe(true)
+        expect(mockInstanceManager.oulReqN).toBe(7)
+        expect(mockInstanceManager.oulEventKey).toBe('eid-replayed')
       })
     })
 
@@ -914,7 +1127,7 @@ describe('util/requestDispatcher', function () {
         test('should retry an opt-in after a 5xx instead of dropping it', async () => {
           global.fetch = jest.fn().mockResolvedValue(failedResponse())
 
-          retryDispatcher.sendWithLock('http://x.com?d=optin', false, false, undefined, { eventKey: 'eid-optin', rn: 1, ownReqN: 1, isOptIn: true, isLiveSend: true })
+          retryDispatcher.sendWithLock('http://x.com?d=optin', false, false, undefined, { eventKey: 'eid-optin', rn: 1, ownReqN: 1, isOptIn: true, optInUser: '123', isLiveSend: true })
           await flushPromises()
           await flushPromises()
           expect(global.fetch).toHaveBeenCalledTimes(1)
@@ -925,6 +1138,25 @@ describe('util/requestDispatcher', function () {
 
           expect(global.fetch).toHaveBeenCalledTimes(2)
           expect(retryMockInstanceManager.storage.removeBackup).not.toHaveBeenCalled()
+          expect(retryDispatcher.logger.debug).not.toHaveBeenCalledWith(expect.stringContaining('req dropped due to optout'))
+        })
+
+        test('should retry an opt-in as the user who made it after the app switches to another opted-out user', async () => {
+          global.fetch = jest.fn().mockResolvedValue(failedResponse())
+
+          retryDispatcher.sendWithLock('http://x.com?d=optin', false, false, undefined, { eventKey: 'eid-optin', rn: 1, ownReqN: 1, isOptIn: true, optInUser: '123', isLiveSend: true })
+          await flushPromises()
+          await flushPromises()
+          expect(global.fetch).toHaveBeenCalledTimes(1)
+
+          retryDispatcher.device.gcookie = 'guid-B' + OPTOUT_COOKIE_ENDSWITH
+          jest.advanceTimersByTime(INITIAL_RETRY_DELAY_MS)
+          await flushPromises()
+          await flushPromises()
+
+          expect(global.fetch).toHaveBeenCalledTimes(2)
+          expect(global.fetch.mock.calls[1][0]).toContain('gc=123' + OPTOUT_COOKIE_ENDSWITH)
+          expect(global.fetch.mock.calls[1][0]).not.toContain('guid-B')
           expect(retryDispatcher.logger.debug).not.toHaveBeenCalledWith(expect.stringContaining('req dropped due to optout'))
         })
       })

@@ -1077,10 +1077,10 @@ export default class CleverTap {
     // - Pending OUL in WZRK_L: keep block, replay OUL only (bypasses block via fireRequest).
     // - No pending OUL and no gcookie: clear stale block so pageChanged can bootstrap identity again.
     if (this.#instanceManager.state.blockRequest === true) {
-      const oulRequestNs = this.#instanceManager.storage.getMetaProp('OUL_REQUESTS') || []
+      // Same check replay uses, so a login found here is one replay will send
       const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME) || {}
-      const hasPendingOULBackup = oulRequestNs.some(
-        (rn) => backupMap[rn] != null || backupMap[String(rn)] != null
+      const hasPendingOULBackup = Object.keys(backupMap).some(
+        (rn) => backupMap[rn] != null && this.#instanceManager.storage.isBackupEntryOUL(backupMap[rn], rn)
       )
 
       if (hasPendingOULBackup) {

@@ -221,6 +221,27 @@ describe('util/instanceStorageManager', () => {
       jest.restoreAllMocks()
     })
 
+    test('backupEvent stores the login marker only on login entries', () => {
+      const storage = createStorage('ACC-1', true)
+
+      storage.backupEvent('q=login', 3, logger, 'eid-1', false, undefined, true)
+      storage.backupEvent('q=normal', 4, logger, 'eid-2')
+
+      const map = storage.readFromLSorCookie(LCOOKIE_NAME, true)
+      expect(map[3].oul).toBe(true)
+      expect(map[4]).not.toHaveProperty('oul')
+    })
+
+    test('isBackupEntryOUL reads the entry marker, and OUL_REQUESTS only for entries without an eid', () => {
+      const storage = createStorage('ACC-1', true)
+      storage.markBackupAsOUL(5)
+
+      expect(storage.isBackupEntryOUL({ q: 'a', eid: 'e1', oul: true }, '9')).toBe(true)
+      expect(storage.isBackupEntryOUL({ q: 'a', eid: 'e1' }, '5')).toBe(false)
+      expect(storage.isBackupEntryOUL({ q: 'a' }, '5')).toBe(true)
+      expect(storage.isBackupEntryOUL({ q: 'a' }, '6')).toBe(false)
+    })
+
     test('backupEvent stores who opted in with an opt-in entry only', () => {
       const storage = createStorage('ACC-1', true)
 
