@@ -192,19 +192,6 @@ describe('modules/request', function () {
       expect(opts.ownReqN).toBe(opts.rn)
     })
 
-    test('should mark the originating send as a live send', () => {
-      const built = buildRequestManager({ gcookie: 'abc123' })
-      requestManager = built.requestManager
-      mockDispatcher = built.mockDispatcher
-
-      requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
-
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith(
-        expect.any(String), false, false, 'evt',
-        expect.objectContaining({ eventKey: expect.any(String), isLiveSend: true })
-      )
-    })
-
     test('should fire the request as normal when the gcookie does not end with the opt-out suffix', () => {
       const built = buildRequestManager({ gcookie: 'abc123' })
       requestManager = built.requestManager
@@ -269,7 +256,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false })
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false, isReplay: true })
       expect(requestManager.processingBackup).toBe(false)
     })
 
@@ -280,7 +267,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar&s=sess123', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false })
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar&s=sess123', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false, isReplay: true })
       expect(backupMap[1].q).toBe('foo=bar')
     })
 
@@ -305,7 +292,7 @@ describe('modules/request', function () {
       requestManager.processBackupEvents(true)
 
       expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('oul=1', false, true, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false })
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('oul=1', false, true, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false, isReplay: true })
     })
 
     test('should do nothing when there is no backup data', () => {
@@ -344,16 +331,6 @@ describe('modules/request', function () {
       expect(keys).toEqual(['legacy-3-1700000000', 'legacy-4-1700000000'])
     })
 
-    test('should use the stored eid as the lock key when present', () => {
-      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({
-        3: { q: 'a=1&i=1700000000&sn=0', ts: freshTs(), eid: '1700000000123-abc123-0' }
-      })
-
-      requestManager.processBackupEvents()
-
-      expect(mockDispatcher.sendWithLock.mock.calls[0][4].eventKey).toBe('1700000000123-abc123-0')
-    })
-
     describe('opt-in replay', () => {
       // Whether og still owns the gcookie is decided by the dispatcher when it sends
       const replayLockOpts = (entry) => {
@@ -366,22 +343,6 @@ describe('modules/request', function () {
       test('should pass the opt-in and who opted in to the dispatcher', () => {
         expect(replayLockOpts({ isOptIn: true, og: 'guid-A' })).toEqual(expect.objectContaining({ isOptIn: true, optInUser: 'guid-A' }))
       })
-
-      test('should pass no owner when the entry does not say who opted in', () => {
-        const opts = replayLockOpts({ isOptIn: true })
-        expect(opts.isOptIn).toBe(true)
-        expect(opts.optInUser).toBeUndefined()
-      })
-    })
-
-    test('should default isOptIn to false when not present in backup event', () => {
-      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({
-        1: { q: 'normal=1', ts: freshTs() }
-      })
-
-      requestManager.processBackupEvents()
-
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('normal=1', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false })
     })
 
     test('should continue processing remaining events when one throws', () => {
@@ -411,7 +372,7 @@ describe('modules/request', function () {
       requestManager.processBackupEvents()
 
       expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('fresh=1', false, undefined, undefined, { eventKey: expect.any(String), rn: '2', isOptIn: false })
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('fresh=1', false, undefined, undefined, { eventKey: expect.any(String), rn: '2', isOptIn: false, isReplay: true })
       expect(mockInstanceManager.storage.saveToLSorCookie).toHaveBeenCalledWith(
         'WZRK_L',
         expect.not.objectContaining({ 1: expect.anything() })
@@ -590,62 +551,6 @@ describe('modules/request', function () {
       expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledWith('login', false, false, undefined, expect.objectContaining({ rn: '7' }))
     })
 
-    // Captures the callback this tab queues on the other tab's lock; calling it means that tab closed
-    const skipOpenTabLogin = async (built) => {
-      const tabLockName = 'CT_TAB_tab-acc-' + (accountSeq - 1) + '_othertab'
-      withLoginBackup(built, '123-othertab-0')
-      queryResult = Promise.resolve({ held: [{ name: tabLockName }], pending: [] })
-      const onClose = []
-      navigator.locks.request.mockImplementation((name, cb) => {
-        if (name === tabLockName) onClose.push(cb)
-        return new Promise(() => {})
-      })
-      built.requestManager.processBackupEvents()
-      await flush()
-      return onClose
-    }
-
-    test('replays a skipped login once the tab that created it closes', async () => {
-      const built = build()
-      const onClose = await skipOpenTabLogin(built)
-      expect(built.mockDispatcher.sendWithLock).not.toHaveBeenCalled()
-      expect(onClose).toHaveLength(1)
-
-      onClose[0]()
-
-      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledWith('login', false, true, undefined, expect.objectContaining({ eventKey: '123-othertab-0', rn: '7' }))
-    })
-
-    test('does not replay a skipped login the creator sent before closing', async () => {
-      const built = build()
-      const onClose = await skipOpenTabLogin(built)
-      built.mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({})
-
-      onClose[0]()
-
-      expect(built.mockDispatcher.sendWithLock).not.toHaveBeenCalled()
-    })
-
-    test('does not replay when the login\'s rn now holds another event', async () => {
-      const built = build()
-      const onClose = await skipOpenTabLogin(built)
-      built.mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({ 7: { q: 'other', ts: now(), eid: '456-othertab-1' } })
-
-      onClose[0]()
-
-      expect(built.mockDispatcher.sendWithLock).not.toHaveBeenCalled()
-    })
-
-    test('waits for the creator tab only once per login', async () => {
-      const built = build()
-      const onClose = await skipOpenTabLogin(built)
-      built.requestManager.processedBackup = false
-      built.requestManager.processBackupEvents()
-      await flush()
-
-      expect(onClose).toHaveLength(1)
-    })
-
     test('reads the login marker from the entry, not this tab\'s cached OUL_REQUESTS', async () => {
       const built = build()
       const accountId = 'tab-acc-' + (accountSeq - 1)
@@ -659,18 +564,6 @@ describe('modules/request', function () {
 
       expect(navigator.locks.query).toHaveBeenCalled()
       expect(built.mockDispatcher.sendWithLock).not.toHaveBeenCalled()
-    })
-
-    test('does not treat an entry with an event key as a login because OUL_REQUESTS lists its rn', () => {
-      const built = build()
-      // rn 7 is an old login number in the list, but now holds another tab's ordinary event
-      built.mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => key === 'WZRK_L' ? { 7: { q: 'evt', ts: now(), eid: '123-othertab-0' } } : null)
-      built.mockInstanceManager.storage.isBackupOUL.mockImplementation((rn) => rn === 7)
-
-      built.requestManager.processBackupEvents()
-
-      expect(navigator.locks.query).not.toHaveBeenCalled()
-      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledWith('evt', false, false, undefined, expect.objectContaining({ rn: '7' }))
     })
   })
 

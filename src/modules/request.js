@@ -4,9 +4,9 @@ import { getNow } from '../util/datetime'
 import { compressData } from '../util/encoder'
 import RequestDispatcher from '../util/requestDispatcher'
 import { $ct } from '../util/storage'
-import { addToURL, getURLParam } from '../util/url'
+import { addToURL } from '../util/url'
 import { getCampaignObjForLc } from '../util/clevertap'
-import { pruneBackupMap } from '../util/backupQueue'
+import { getLegacyBackupKey, pruneBackupMap } from '../util/backupQueue'
 
 // Global request number counter shared across all instances to prevent
 // JSONP response routing collisions in _apiMap
@@ -52,8 +52,6 @@ export default class RequestManager {
   #clearCookie = false
   #seqNo = 0
   #requestTime = 0
-  // Event keys of other tabs' logins this tab will replay once their tab closes
-  #loginsAwaitingTabClose = {}
   processingBackup = false
   processedBackup = false
 
@@ -127,8 +125,8 @@ export default class RequestManager {
             const creatorTabId = getEventTabId(backupEvent.eid)
             if (isOULRequest && openTabLocks && creatorTabId && creatorTabId !== _tabId &&
               openTabLocks.has(getTabLockName(this.#account.id, creatorTabId))) {
+              // Left to the creator; if it closes without sending, the next page load replays it, as on master
               this.#logger.debug(`Skipping login backup ${idx}: the tab that created it is still open`)
-              this.#replayWhenTabCloses(creatorTabId, idx, backupEvent.eid)
               continue
             }
 
@@ -166,34 +164,15 @@ export default class RequestManager {
       window.$WZRK_WR._apiMap[parseInt(idx)] = this.dispatcher.api
     }
     // Entries from older SDKs have no eid; derive one from stored fields so every tab locks the same name
-    const replayEid = backupEvent.eid || ('legacy-' + idx + '-' + getURLParam(backupEvent.q, 'i'))
+    const replayEid = backupEvent.eid || getLegacyBackupKey(idx, backupEvent)
     // og is the user who opted in. The dispatcher checks it against the gcookie it sends with, since the
     // app may switch user before the lock callback or a retry runs
     this.dispatcher.sendWithLock(requestUrl, false, isOULRequest, undefined, {
-      eventKey: replayEid, rn: idx, isOptIn: backupEvent.isOptIn === true, optInUser: backupEvent.og
-    })
-  }
-
-  // processedBackup stops later passes on this page, so a skipped login would wait for the next page load
-  // (long on an SPA). Request the creator's tab lock once instead: the browser grants it when that tab closes or reloads.
-  #replayWhenTabCloses (creatorTabId, idx, eventKey) {
-    if (!eventKey || this.#loginsAwaitingTabClose[eventKey]) {
-      return
-    }
-    this.#loginsAwaitingTabClose[eventKey] = true
-    navigator.locks.request(getTabLockName(this.#account.id, creatorTabId), () => {
-      delete this.#loginsAwaitingTabClose[eventKey]
-      // The creator may have sent it before closing, or its rn may now hold another event
-      const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
-      const entry = backupMap ? backupMap[idx] : undefined
-      if (!entry || entry.eid !== eventKey) {
-        return
-      }
-      this.#logger.debug(`Replaying login backup ${idx}: the tab that created it has closed`)
-      // sendWithLock re-checks the entry under its event lock, so other tabs that waited don't send it again
-      this.#replayEntry(idx, entry, true)
-    }).catch(() => {
-      delete this.#loginsAwaitingTabClose[eventKey]
+      eventKey: replayEid,
+      rn: idx,
+      isOptIn: backupEvent.isOptIn === true,
+      optInUser: backupEvent.og,
+      isReplay: true
     })
   }
 

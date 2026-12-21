@@ -7,7 +7,7 @@ import {
   SCOOKIE_PREFIX
 } from './constants'
 import { getNow } from './datetime'
-import { pruneBackupMap } from './backupQueue'
+import { isOtherBackupEvent, pruneBackupMap } from './backupQueue'
 
 export default class InstanceStorageManager {
   /**
@@ -32,6 +32,8 @@ export default class InstanceStorageManager {
 
     // Keys whose last cookie write was dropped: storage is behind, so the cache holds the latest value
     this._unsavedKeys = {}
+    // Backed-up events whose write was dropped: only this tab has them, until WZRK_L saves again
+    this._unsavedEventKeys = {}
   }
 
   /**
@@ -139,6 +141,9 @@ export default class InstanceStorageManager {
     // Clear from in-memory cache so readFromLSorCookie doesn't return stale data
     delete this.globalCache[key]
     delete this._unsavedKeys[key]
+    if (key === LCOOKIE_NAME) {
+      this._unsavedEventKeys = {}
+    }
     if (!this._hasAccount()) {
       return false
     }
@@ -265,6 +270,9 @@ export default class InstanceStorageManager {
       this.globalCache[property] = value
       if (saved) {
         delete this._unsavedKeys[property]
+        if (property === LCOOKIE_NAME) {
+          this._unsavedEventKeys = {}
+        }
       } else {
         this._unsavedKeys[property] = true
       }
@@ -274,14 +282,16 @@ export default class InstanceStorageManager {
     }
   }
 
-  // skipCache reads storage even when cached, e.g. when another tab may have written it
-  readFromLSorCookie (property, skipCache = false) {
+  // skipCache reads storage even when cached, e.g. when another tab may have written it.
+  // storageOnly also ignores a value this tab couldn't save and leaves the cache as it is: for checks
+  // against what other tabs can see, which never saw that value.
+  readFromLSorCookie (property, skipCache = false, storageOnly = false) {
     let data
     if (!this._hasAccount()) {
       return undefined
     }
     // skipCache can't help when storage missed the last write: it would return an older value or nothing
-    if ((!skipCache || this._unsavedKeys[property]) && this.globalCache.hasOwnProperty(property)) {
+    if (!storageOnly && (!skipCache || this._unsavedKeys[property]) && this.globalCache.hasOwnProperty(property)) {
       return this.globalCache[property]
     }
     if (this._isLocalStorageSupported()) {
@@ -297,7 +307,10 @@ export default class InstanceStorageManager {
       } catch (err) {
         value = decodeURIComponent(data)
       }
-      this.globalCache[property] = value
+      // Don't replace a map this tab couldn't save with the older copy in storage
+      if (!storageOnly || !this._unsavedKeys[property]) {
+        this.globalCache[property] = value
+      }
       return value
     }
   }
@@ -481,7 +494,15 @@ export default class InstanceStorageManager {
     pruneBackupMap(backupArr, logger)
     const saved = this.saveToLSorCookie(LCOOKIE_NAME, backupArr)
     logger.debug(`stored in ${LCOOKIE_NAME} reqNo : ${reqNo} -> ${data}`)
+    if (!saved && eventKey) {
+      this._unsavedEventKeys[eventKey] = true
+    }
     return saved && typeof backupArr[reqNo] !== 'undefined'
+  }
+
+  // An event whose backup write was dropped: no other tab can have seen or acknowledged it
+  isUnsavedEvent (eventKey) {
+    return !!eventKey && this._unsavedEventKeys[eventKey] === true
   }
 
   markBackupAsOUL (reqNo) {
@@ -513,9 +534,8 @@ export default class InstanceStorageManager {
   removeBackup (respNo, logger, eventKey) {
     const backupMap = this.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupMap !== 'undefined' && backupMap !== null && typeof backupMap[respNo] !== 'undefined') {
-      const storedKey = backupMap[respNo] && backupMap[respNo].eid
-      if (eventKey && storedKey && storedKey !== eventKey) {
-        logger.debug(`keep event: ${respNo} now holds ${storedKey}, not ${eventKey}`)
+      if (eventKey && isOtherBackupEvent(backupMap[respNo], respNo, eventKey)) {
+        logger.debug(`keep event: ${respNo} now holds another event, not ${eventKey}`)
         return
       }
       logger.debug(`del event: ${respNo} data-> ${backupMap[respNo].q}`)

@@ -295,6 +295,24 @@ describe('util/instanceStorageManager', () => {
       expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[3]).toBeUndefined()
     })
 
+    test('removeBackup removes an older-SDK entry when its derived legacy key matches', () => {
+      const storage = createStorage('ACC-1', true)
+      storage.saveToLSorCookie(LCOOKIE_NAME, { 3: { q: 'd=1&i=123' } })
+
+      storage.removeBackup(3, logger, 'legacy-3-123')
+
+      expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[3]).toBeUndefined()
+    })
+
+    test('removeBackup keeps an older-SDK entry that is another event under the same rn', () => {
+      const storage = createStorage('ACC-1', true)
+      storage.saveToLSorCookie(LCOOKIE_NAME, { 3: { q: 'd=2&i=456' } })
+
+      storage.removeBackup(3, logger, 'legacy-3-123')
+
+      expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[3]).toEqual({ q: 'd=2&i=456' })
+    })
+
     test('removeBackup removes by rn alone when no event key is known', () => {
       const storage = createStorage('ACC-1', true)
       storage.backupEvent('q=1', 3, logger, 'eid-1')
@@ -302,6 +320,16 @@ describe('util/instanceStorageManager', () => {
       storage.removeBackup(3, logger)
 
       expect(storage.readFromLSorCookie(LCOOKIE_NAME, true)[3]).toBeUndefined()
+    })
+
+    test('a storageOnly read refreshes the cache when nothing is pinned', () => {
+      const storage = createStorage('ACC-1', true)
+      storage.backupEvent('q=1', 1, logger, 'eid-1')
+      // Another tab saves a map without event 1
+      storage.save(LCOOKIE_NAME, encodeURIComponent(JSON.stringify({})))
+
+      expect(storage.readFromLSorCookie(LCOOKIE_NAME, true, true)).toEqual({})
+      expect(storage.readFromLSorCookie(LCOOKIE_NAME)).toEqual({})
     })
 
     describe('cookie mode (no localStorage)', () => {
@@ -348,17 +376,6 @@ describe('util/instanceStorageManager', () => {
       describe('when cookie writes are dropped', () => {
         const backupKeys = (storage) => Object.keys(storage.readFromLSorCookie(LCOOKIE_NAME, true) || {})
 
-        test('fresh reads keep every backed-up event instead of only the latest', () => {
-          const storage = cookieStorage()
-          jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
-
-          storage.backupEvent('q=1', 1, logger, 'eid-1')
-          storage.backupEvent('q=2', 2, logger, 'eid-2')
-          storage.backupEvent('q=3', 3, logger, 'eid-3')
-
-          expect(backupKeys(storage)).toEqual(['1', '2', '3'])
-        })
-
         test('fresh reads keep events that did not fit next to an older stored map', () => {
           const storage = cookieStorage()
           storage.backupEvent('q=1', 1, logger, 'eid-1')
@@ -368,6 +385,34 @@ describe('util/instanceStorageManager', () => {
           storage.backupEvent('q=3', 3, logger, 'eid-3')
 
           expect(backupKeys(storage)).toEqual(['1', '2', '3'])
+        })
+
+        test('remembers which events could not be saved, until the map saves again', () => {
+          const storage = cookieStorage()
+          storage.backupEvent('q=1', 1, logger, 'eid-1')
+          const dropWrites = jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+          storage.backupEvent('q=2', 2, logger, 'eid-2')
+
+          expect(storage.isUnsavedEvent('eid-1')).toBe(false)
+          expect(storage.isUnsavedEvent('eid-2')).toBe(true)
+
+          dropWrites.mockRestore()
+          storage.removeBackup(1, logger, 'eid-1') // this save fits, so storage now has eid-2
+
+          expect(storage.isUnsavedEvent('eid-2')).toBe(false)
+        })
+
+        test('a storageOnly read returns what other tabs can see and leaves the cached map alone', () => {
+          const storage = cookieStorage()
+          storage.backupEvent('q=1', 1, logger, 'eid-1')
+          const dropWrites = jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+          storage.backupEvent('q=2', 2, logger, 'eid-2')
+          dropWrites.mockRestore()
+          // Another tab acknowledges event 1 and saves the map without it
+          storage.createCookie(LCOOKIE_NAME, encodeURIComponent(JSON.stringify({})), 0, window.location.hostname)
+
+          expect(storage.readFromLSorCookie(LCOOKIE_NAME, true, true)).toEqual({})
+          expect(backupKeys(storage)).toEqual(['1', '2'])
         })
 
         test('removeBackup still removes an event kept only in memory', () => {

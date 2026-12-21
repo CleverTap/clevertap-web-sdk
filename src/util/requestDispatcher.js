@@ -3,10 +3,13 @@ import { ARP_COOKIE, MAX_TRIES, USEIP_KEY, MAX_DELAY_FREQUENCY, PUSH_DELAY_MS, W
 import { isValueValid, isString, getOptInUser } from './datatypes'
 import { compressData } from './encoder'
 import { addToURL, getURLParam } from './url'
+import { isOtherBackupEvent } from './backupQueue'
 import encryptionInTransitInstance from './security/encryptionInTransit'
 
 export default class RequestDispatcher {
   #sentEventKeys = {}
+  // Event key of the request that set blockRequest for want of a gcookie
+  #blockOwnerKey
 
   constructor ({ logger, device, account, instanceManager }) {
     this.logger = logger
@@ -173,24 +176,17 @@ export default class RequestDispatcher {
   }
 
   /**
-   * @param {object} lockOpts - { eventKey, rn, ownReqN, isOptIn, optInUser, isLiveSend, unbacked, retryAttempt, tries, identity }
-   * identity: { gcookie, arp } recorded when a live send is created. If the app switches to another
-   * user before the lock callback or a retry runs (onUserLogin right after event.push), the send uses
-   * these instead of the new user's. Replays have none and use the current identity, as on master.
-   * optInUser: the user who opted in; retries carry it, and the opt-out bypass applies only while
-   * the gcookie a send uses still belongs to that user.
-   * isLiveSend: the creating tab's first send; skips the backup re-read so a failed
-   * backup write doesn't drop the event. Replays and retries must leave it false.
-   * unbacked: the backup write failed, so no other tab can have the event; retries
-   * skip the re-read too.
+   * @param {object} lockOpts - { eventKey, rn, ownReqN, isOptIn, optInUser, isLiveSend, isReplay, unbacked, retryAttempt, tries, identity }
+   * identity: { gcookie, arp } recorded when a live send or replay is dispatched; used if the user switches before it is sent
    */
   sendWithLock (url, skipARP, sendOULFlag, evtName, lockOpts = {}) {
-    const { eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, unbacked = false, retryAttempt = 0, tries = 1, ownReqN } = lockOpts
-    if (isLiveSend) {
+    const { eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, unbacked = false, retryAttempt = 0, tries = 1 } = lockOpts
+    // Retries carry the identity already recorded, so record only on the first dispatch
+    if ((isLiveSend || lockOpts.isReplay) && !lockOpts.identity) {
       lockOpts = { ...lockOpts, identity: this.#recordIdentity(skipARP, sendOULFlag) }
     }
     const lockName = 'CT_EV_' + this.account.id + '_' + eventKey
-    const sendWithoutLock = () => this.#fireRequest(url, tries, skipARP, sendOULFlag, evtName, { isOptIn, optInUser, ownReqN, identity: lockOpts.identity, rn, eventKey })
+    const sendWithoutLock = () => this.#fireRequest(url, tries, skipARP, sendOULFlag, evtName, lockOpts)
 
     if (typeof navigator === 'undefined' || !navigator.locks) {
       sendWithoutLock()
@@ -222,17 +218,20 @@ export default class RequestDispatcher {
       }
 
       if (!isLiveSend && !unbacked) {
-        const backupMap = this.instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
+        // An event this tab couldn't save exists only in its own map, so check that. Anything else is
+        // checked in storage, where an ack from another tab shows up even if this tab's map is pinned.
+        const storageOnly = !this.instanceManager.storage.isUnsavedEvent(eventKey)
+        const backupMap = this.instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true, storageOnly)
         const entry = backupMap ? backupMap[rn] : undefined
         if (typeof entry === 'undefined') {
           this.logger.debug('Backup entry gone after lock acquire, skipping: ' + rn)
-          this.#releaseSkippedLogin(sendOULFlag, eventKey)
+          this.#releaseSkippedSend(sendOULFlag, eventKey)
           return
         }
         // rn is only unique per tab: another tab may have reused it for a different event
-        if (entry && entry.eid && entry.eid !== eventKey) {
+        if (isOtherBackupEvent(entry, rn, eventKey)) {
           this.logger.debug('Backup entry ' + rn + ' now holds another event, skipping: ' + eventKey)
-          this.#releaseSkippedLogin(sendOULFlag, eventKey)
+          this.#releaseSkippedSend(sendOULFlag, eventKey)
           return
         }
       }
@@ -253,7 +252,14 @@ export default class RequestDispatcher {
   // isOULInProgress: hold other requests until the login response sets the new identity
   #setInFlightFlags (sendOULFlag, rn, eventKey) {
     if (!isValueValid(this.device.gcookie)) {
+      // The request that closes the gate owns it: if it is skipped, no response will reach this tab to open it
+      if (!this.instanceManager.state.blockRequest) {
+        this.#blockOwnerKey = eventKey
+      }
       this.instanceManager.state.blockRequest = true
+    } else {
+      // The owner's response has set the gcookie: a later skip of its key must not reopen a gate closed since
+      this.#blockOwnerKey = undefined
     }
     if (sendOULFlag) {
       // The login that opens the gate owns it, so its response (by rn) or a skip (by key) can close it.
@@ -274,6 +280,17 @@ export default class RequestDispatcher {
     if (sendOULFlag && this.instanceManager.isOULInProgress && eventKey &&
       this.instanceManager.oulEventKey === eventKey) {
       this.instanceManager.isOULInProgress = false
+    }
+  }
+
+  #releaseSkippedSend (sendOULFlag, eventKey) {
+    this.#releaseSkippedLogin(sendOULFlag, eventKey)
+    if (isValueValid(this.device.gcookie) || this.instanceManager.isOULInProgress) {
+      return
+    }
+    if (isValueValid(this.device.refreshGuid()) || (eventKey && this.#blockOwnerKey === eventKey)) {
+      this.#blockOwnerKey = undefined
+      this.instanceManager.state.blockRequest = false
     }
   }
 
