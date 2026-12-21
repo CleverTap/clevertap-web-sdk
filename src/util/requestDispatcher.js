@@ -205,11 +205,24 @@ export default class RequestDispatcher {
       }
       // Callers check these right away, so requests made in the same tick are still held back
       this.#setInFlightFlags(sendOULFlag, rn, eventKey)
+      if (eventKey && rn !== undefined) {
+        this.#sentEventKeys[rn] = eventKey
+      }
     }
 
     let callbackRan = false
     navigator.locks.request(lockName, { ifAvailable: true }, async (lock) => {
       callbackRan = true
+      // The app may have gone offline since the pass picked this up: leave it in the backup for the next pass
+      if (lockOpts.isReplay && this.instanceManager.state.offline) {
+        this.logger.debug('Offline, leaving replay in backup: ' + eventKey)
+        return
+      }
+      const inFlightKey = this.#sentEventKeys[rn]
+      if (lockOpts.isReplay && inFlightKey && inFlightKey !== eventKey) {
+        this.logger.debug('Another event is in flight under rn ' + rn + ', leaving replay in backup: ' + eventKey)
+        return
+      }
       if (!lock) {
         // Holder may close before acking; retry so this tab can take over if the backup survives
         this.logger.debug('Lock not available, retrying later: ' + eventKey)
@@ -225,13 +238,13 @@ export default class RequestDispatcher {
         const entry = backupMap ? backupMap[rn] : undefined
         if (typeof entry === 'undefined') {
           this.logger.debug('Backup entry gone after lock acquire, skipping: ' + rn)
-          this.#releaseSkippedSend(sendOULFlag, eventKey)
+          this.#releaseSkippedSend(sendOULFlag, eventKey, rn)
           return
         }
         // rn is only unique per tab: another tab may have reused it for a different event
         if (isOtherBackupEvent(entry, rn, eventKey)) {
           this.logger.debug('Backup entry ' + rn + ' now holds another event, skipping: ' + eventKey)
-          this.#releaseSkippedSend(sendOULFlag, eventKey)
+          this.#releaseSkippedSend(sendOULFlag, eventKey, rn)
           return
         }
       }
@@ -283,8 +296,11 @@ export default class RequestDispatcher {
     }
   }
 
-  #releaseSkippedSend (sendOULFlag, eventKey) {
+  #releaseSkippedSend (sendOULFlag, eventKey, rn) {
     this.#releaseSkippedLogin(sendOULFlag, eventKey)
+    if (eventKey && this.#sentEventKeys[rn] === eventKey) {
+      delete this.#sentEventKeys[rn]
+    }
     if (isValueValid(this.device.gcookie) || this.instanceManager.isOULInProgress) {
       return
     }

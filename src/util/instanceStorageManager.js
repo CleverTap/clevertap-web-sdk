@@ -475,10 +475,7 @@ export default class InstanceStorageManager {
    * @param {boolean} [isOUL] - a login request; stored on the entry so every tab reads it with the entry
    */
   backupEvent (data, reqNo, logger, eventKey, isOptIn = false, optInUser, isOUL = false) {
-    let backupArr = this.readFromLSorCookie(LCOOKIE_NAME, true)
-    if (typeof backupArr === 'undefined') {
-      backupArr = {}
-    }
+    const backupArr = this._readBackupMapForWrite() || {}
     const entry = { q: data, ts: getNow(), eid: eventKey }
     if (isOUL) {
       entry.oul = true
@@ -503,6 +500,25 @@ export default class InstanceStorageManager {
   // An event whose backup write was dropped: no other tab can have seen or acknowledged it
   isUnsavedEvent (eventKey) {
     return !!eventKey && this._unsavedEventKeys[eventKey] === true
+  }
+
+  // The backup map to change and save. After a dropped write the cached map also holds events other tabs
+  // may have acknowledged and removed since, so start from storage and carry over only this tab's unsaved
+  // events. A slot another tab has since filled keeps that tab's event.
+  _readBackupMapForWrite () {
+    if (!this._unsavedKeys[LCOOKIE_NAME]) {
+      return this.readFromLSorCookie(LCOOKIE_NAME, true)
+    }
+    const stored = this.readFromLSorCookie(LCOOKIE_NAME, true, true)
+    const backupMap = stored && typeof stored === 'object' ? { ...stored } : {}
+    const cached = this.globalCache[LCOOKIE_NAME] || {}
+    Object.keys(cached).forEach((rn) => {
+      const entry = cached[rn]
+      if (entry && this.isUnsavedEvent(entry.eid) && typeof backupMap[rn] === 'undefined') {
+        backupMap[rn] = entry
+      }
+    })
+    return backupMap
   }
 
   markBackupAsOUL (reqNo) {
@@ -532,7 +548,7 @@ export default class InstanceStorageManager {
 
   // eventKey, when known, guards against deleting another tab's event stored under a reused rn
   removeBackup (respNo, logger, eventKey) {
-    const backupMap = this.readFromLSorCookie(LCOOKIE_NAME, true)
+    const backupMap = this._readBackupMapForWrite()
     if (typeof backupMap !== 'undefined' && backupMap !== null && typeof backupMap[respNo] !== 'undefined') {
       if (eventKey && isOtherBackupEvent(backupMap[respNo], respNo, eventKey)) {
         logger.debug(`keep event: ${respNo} now holds another event, not ${eventKey}`)

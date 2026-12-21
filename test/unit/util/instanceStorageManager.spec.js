@@ -415,6 +415,50 @@ describe('util/instanceStorageManager', () => {
           expect(backupKeys(storage)).toEqual(['1', '2'])
         })
 
+        test('backupEvent does not write back an event another tab has acknowledged since', () => {
+          const storage = cookieStorage()
+          storage.backupEvent('q=1', 1, logger, 'eid-1')
+          const dropWrites = jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+          storage.backupEvent('q=2', 2, logger, 'eid-2')
+          dropWrites.mockRestore()
+          // Another tab acknowledges event 1 and saves the map without it
+          storage.createCookie(LCOOKIE_NAME, encodeURIComponent(JSON.stringify({})), 0, window.location.hostname)
+
+          storage.backupEvent('q=3', 3, logger, 'eid-3')
+
+          expect(storage.readFromLSorCookie(LCOOKIE_NAME, true, true)).toEqual({
+            2: expect.objectContaining({ eid: 'eid-2' }),
+            3: expect.objectContaining({ eid: 'eid-3' })
+          })
+        })
+
+        test('removeBackup does not write back an event another tab has acknowledged since', () => {
+          const storage = cookieStorage()
+          storage.backupEvent('q=1', 1, logger, 'eid-1')
+          storage.backupEvent('q=2', 2, logger, 'eid-2')
+          const dropWrites = jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+          storage.backupEvent('q=3', 3, logger, 'eid-3')
+          dropWrites.mockRestore()
+          // Another tab acknowledges event 1
+          storage.createCookie(LCOOKIE_NAME, encodeURIComponent(JSON.stringify({ 2: { q: 'q=2', eid: 'eid-2' } })), 0, window.location.hostname)
+
+          storage.removeBackup(2, logger, 'eid-2')
+
+          expect(storage.readFromLSorCookie(LCOOKIE_NAME, true, true)).toEqual({ 3: expect.objectContaining({ eid: 'eid-3' }) })
+        })
+
+        test('an unsaved event does not replace an event another tab has since stored under its rn', () => {
+          const storage = cookieStorage()
+          const dropWrites = jest.spyOn(storage, 'createCookie').mockImplementation(() => {})
+          storage.backupEvent('q=mine', 1, logger, 'eid-mine')
+          dropWrites.mockRestore()
+          storage.createCookie(LCOOKIE_NAME, encodeURIComponent(JSON.stringify({ 1: { q: 'q=theirs', ts: Math.floor(Date.now() / 1000), eid: 'eid-theirs' } })), 0, window.location.hostname)
+
+          storage.backupEvent('q=2', 2, logger, 'eid-2')
+
+          expect(storage.readFromLSorCookie(LCOOKIE_NAME, true, true)[1].eid).toBe('eid-theirs')
+        })
+
         test('removeBackup still removes an event kept only in memory', () => {
           const storage = cookieStorage()
           jest.spyOn(storage, 'createCookie').mockImplementation(() => {})

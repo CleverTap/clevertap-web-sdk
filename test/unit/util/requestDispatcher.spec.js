@@ -325,6 +325,58 @@ describe('util/requestDispatcher', function () {
         delete global.navigator.locks
       })
 
+      test('should leave a replay in the backup when the app goes offline before the lock is granted', async () => {
+        dispatcher.device = { gcookie: 'abc' }
+        mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) =>
+          key === LCOOKIE_NAME ? { 5: { q: 'replay', eid: 'eid-r' } } : null)
+        dispatcher.sendWithLock('replay', false, false, undefined, { eventKey: 'eid-r', rn: 5, isReplay: true })
+        mockInstanceManager.state.offline = true
+
+        await grants[0]()
+
+        expect(mockInstanceManager.storage.readFromLSorCookie).not.toHaveBeenCalledWith(MUTE_EXPIRY_KEY)
+        expect(mockInstanceManager.storage.removeBackup).not.toHaveBeenCalled()
+        mockInstanceManager.state.offline = false
+      })
+
+      test('should hold a replay under the rn of a live send that has not been sent yet', async () => {
+        dispatcher.device = { gcookie: 'abc' }
+        // This tab's live event A at rn 5 is still waiting for its lock
+        dispatcher.sendWithLock('live', false, false, 'evt', { eventKey: 'eid-A', rn: 5, ownReqN: 5, isLiveSend: true })
+        // Another tab has since put its event B in slot 5
+        mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) =>
+          key === LCOOKIE_NAME ? { 5: { q: 'replay', eid: 'eid-B' } } : null)
+        dispatcher.sendWithLock('replay', false, false, undefined, { eventKey: 'eid-B', rn: 5, isReplay: true })
+
+        await grants[1]()
+
+        expect(mockInstanceManager.storage.readFromLSorCookie).not.toHaveBeenCalledWith(MUTE_EXPIRY_KEY)
+        expect(dispatcher.takeSentEventKey(5)).toBe('eid-A')
+      })
+
+      test('should free the rn when this tab\'s send is skipped, so a later replay can use it', async () => {
+        dispatcher.device = { gcookie: 'abc' }
+        dispatcher.sendWithLock('live', false, false, 'evt', { eventKey: 'eid-A', rn: 5, ownReqN: 5, isLiveSend: true })
+        // A's retry finds its entry gone (another tab acknowledged it)
+        mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => key === LCOOKIE_NAME ? {} : null)
+        dispatcher.sendWithLock('live', false, false, 'evt', { eventKey: 'eid-A', rn: 5, ownReqN: 5 })
+
+        await grants[1]()
+
+        expect(dispatcher.takeSentEventKey(5)).toBeUndefined()
+      })
+
+      test('should still send a replay when the app stays online', async () => {
+        dispatcher.device = { gcookie: 'abc' }
+        mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) =>
+          key === LCOOKIE_NAME ? { 5: { q: 'replay', eid: 'eid-r' } } : null)
+        dispatcher.sendWithLock('replay', false, false, undefined, { eventKey: 'eid-r', rn: 5, isReplay: true })
+
+        await grants[0]()
+
+        expect(mockInstanceManager.storage.readFromLSorCookie).toHaveBeenCalledWith(MUTE_EXPIRY_KEY)
+      })
+
       test('should set blockRequest before the lock is granted when there is no gcookie', () => {
         dispatcher.sendWithLock('first', false, false, 'evt', { eventKey: 'eid-1', rn: 1, ownReqN: 1, isLiveSend: true })
 
@@ -616,6 +668,30 @@ describe('util/requestDispatcher', function () {
 
         expect(dispatcher.takeSentEventKey(5)).toBe('eid-mine')
         expect(dispatcher.takeSentEventKey(5)).toBeUndefined()
+      })
+
+      test('should leave a replay in the backup while another event of this tab is in flight under its rn', () => {
+        getURLParam.mockImplementation((url, key) => key === 'rn' ? '5' : '')
+        // This tab's own event A is in flight under rn 5
+        dispatcher.sendWithLock('live', false, false, 'evt', { eventKey: 'eid-A', rn: 5, isLiveSend: true })
+        // Another tab has since put its event B in slot 5
+        backupWith({ q: 'replay', eid: 'eid-B' })
+
+        dispatcher.sendWithLock('replay', false, false, undefined, { eventKey: 'eid-B', rn: 5, isReplay: true })
+
+        // A's response still removes only A
+        expect(dispatcher.takeSentEventKey(5)).toBe('eid-A')
+      })
+
+      test('should replay an entry once nothing else is in flight under its rn', () => {
+        getURLParam.mockImplementation((url, key) => key === 'rn' ? '5' : '')
+        dispatcher.sendWithLock('live', false, false, 'evt', { eventKey: 'eid-A', rn: 5, isLiveSend: true })
+        dispatcher.takeSentEventKey(5) // A's response arrives
+        backupWith({ q: 'replay', eid: 'eid-B' })
+
+        dispatcher.sendWithLock('replay', false, false, undefined, { eventKey: 'eid-B', rn: 5, isReplay: true })
+
+        expect(dispatcher.takeSentEventKey(5)).toBe('eid-B')
       })
     })
 
