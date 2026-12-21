@@ -1,11 +1,16 @@
 
-import { ARP_COOKIE, MAX_TRIES, USEIP_KEY, MAX_DELAY_FREQUENCY, PUSH_DELAY_MS, WZRK_FETCH, CT_EIT_FALLBACK, MUTE_EXPIRY_KEY, INITIAL_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS, OPTOUT_COOKIE_ENDSWITH } from './constants'
-import { isValueValid, isString } from './datatypes'
+import { ARP_COOKIE, MAX_TRIES, USEIP_KEY, MAX_DELAY_FREQUENCY, PUSH_DELAY_MS, WZRK_FETCH, CT_EIT_FALLBACK, MUTE_EXPIRY_KEY, INITIAL_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS, OPTOUT_COOKIE_ENDSWITH, LCOOKIE_NAME } from './constants'
+import { isValueValid, isString, getOptInUser } from './datatypes'
 import { compressData } from './encoder'
 import { addToURL, getURLParam } from './url'
+import { isOtherBackupEvent } from './backupQueue'
 import encryptionInTransitInstance from './security/encryptionInTransit'
 
 export default class RequestDispatcher {
+  #sentEventKeys = {}
+  // Event key of the request that set blockRequest for want of a gcookie
+  #blockOwnerKey
+
   constructor ({ logger, device, account, instanceManager }) {
     this.logger = logger
     this.device = device
@@ -61,26 +66,32 @@ export default class RequestDispatcher {
    * Retries a request via JSONP (script tag injection).
    * Used when EIT is rejected by the backend.
    * @param {string} url - The URL to send via JSONP
+   * @param {Function} [onError] - Retry to schedule on failure; defaults to an unlocked JSONP retry
+   * @returns {Promise<void>} Settles once the script has loaded or failed
    */
-  #retryViaJSONP (url, retryAttempt = 0) {
+  #retryViaJSONP (url, retryAttempt = 0, onError = () => this.#scheduleRetryViaJSONP(url, retryAttempt)) {
     // Clean up any existing callback scripts
     var ctCbScripts = document.getElementsByClassName('ct-jp-cb')
     while (ctCbScripts[0] && ctCbScripts[0].parentNode) {
       ctCbScripts[0].parentNode.removeChild(ctCbScripts[0])
     }
 
-    // Create and inject script tag for JSONP
-    const s = document.createElement('script')
-    s.setAttribute('type', 'text/javascript')
-    s.setAttribute('src', url)
-    s.setAttribute('class', 'ct-jp-cb')
-    s.setAttribute('rel', 'nofollow')
-    s.async = true
-    s.onerror = () => {
-      this.#scheduleRetryViaJSONP(url, retryAttempt)
-    }
-    document.getElementsByTagName('head')[0].appendChild(s)
-    this.logger.debug('EIT fallback: req snt via JSONP -> url: ' + url)
+    return new Promise((resolve) => {
+      // Create and inject script tag for JSONP
+      const s = document.createElement('script')
+      s.setAttribute('type', 'text/javascript')
+      s.setAttribute('src', url)
+      s.setAttribute('class', 'ct-jp-cb')
+      s.setAttribute('rel', 'nofollow')
+      s.async = true
+      s.onload = () => resolve()
+      s.onerror = () => {
+        onError()
+        resolve()
+      }
+      document.getElementsByTagName('head')[0].appendChild(s)
+      this.logger.debug('EIT fallback: req snt via JSONP -> url: ' + url)
+    })
   }
 
   /**
@@ -164,29 +175,188 @@ export default class RequestDispatcher {
     }
   }
 
+  /**
+   * @param {object} lockOpts - { eventKey, rn, ownReqN, isOptIn, optInUser, isLiveSend, isReplay, unbacked, retryAttempt, tries, identity }
+   * identity: { gcookie, arp } recorded when a live send or replay is dispatched; used if the user switches before it is sent
+   */
+  sendWithLock (url, skipARP, sendOULFlag, evtName, lockOpts = {}) {
+    const { eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, unbacked = false, retryAttempt = 0, tries = 1 } = lockOpts
+    // Retries carry the identity already recorded, so record only on the first dispatch
+    if ((isLiveSend || lockOpts.isReplay) && !lockOpts.identity) {
+      lockOpts = { ...lockOpts, identity: this.#recordIdentity(skipARP, sendOULFlag) }
+    }
+    const lockName = 'CT_EV_' + this.account.id + '_' + eventKey
+    const sendWithoutLock = () => this.#fireRequest(url, tries, skipARP, sendOULFlag, evtName, lockOpts)
+
+    if (typeof navigator === 'undefined' || !navigator.locks) {
+      sendWithoutLock()
+      return
+    }
+
+    // The lock callback runs later, and the app may switch user before it does (e.g. onUserLogin
+    // right after event.push). Decide opt-out now, as master did, so an opted-out user's event
+    // is never sent under the next user. (Muted requests never get here: saveAndFireRequest
+    // returns before sending.)
+    if (isLiveSend) {
+      if (this.#dropRequestDueToOptOut(isOptIn, optInUser)) {
+        this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
+        this.logger.debug('req dropped due to optout cookie: ' + this.device.gcookie)
+        return
+      }
+      // Callers check these right away, so requests made in the same tick are still held back
+      this.#setInFlightFlags(sendOULFlag, rn, eventKey)
+      if (eventKey && rn !== undefined) {
+        this.#sentEventKeys[rn] = eventKey
+      }
+    }
+
+    let callbackRan = false
+    navigator.locks.request(lockName, { ifAvailable: true }, async (lock) => {
+      callbackRan = true
+      // The app may have gone offline since the pass picked this up: leave it in the backup for the next pass
+      if (lockOpts.isReplay && this.instanceManager.state.offline) {
+        this.logger.debug('Offline, leaving replay in backup: ' + eventKey)
+        return
+      }
+      const inFlightKey = this.#sentEventKeys[rn]
+      if (lockOpts.isReplay && inFlightKey && inFlightKey !== eventKey) {
+        this.logger.debug('Another event is in flight under rn ' + rn + ', leaving replay in backup: ' + eventKey)
+        return
+      }
+      if (!lock) {
+        // Holder may close before acking; retry so this tab can take over if the backup survives
+        this.logger.debug('Lock not available, retrying later: ' + eventKey)
+        this.#scheduleRetry(url, retryAttempt, (nextAttempt) => this.sendWithLock(url, skipARP, sendOULFlag, evtName, { ...lockOpts, isLiveSend: false, retryAttempt: nextAttempt }))
+        return
+      }
+
+      if (!isLiveSend && !unbacked) {
+        // An event this tab couldn't save exists only in its own map, so check that. Anything else is
+        // checked in storage, where an ack from another tab shows up even if this tab's map is pinned.
+        const storageOnly = !this.instanceManager.storage.isUnsavedEvent(eventKey)
+        const backupMap = this.instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true, storageOnly)
+        const entry = backupMap ? backupMap[rn] : undefined
+        if (typeof entry === 'undefined') {
+          this.logger.debug('Backup entry gone after lock acquire, skipping: ' + rn)
+          this.#releaseSkippedSend(sendOULFlag, eventKey, rn)
+          return
+        }
+        // rn is only unique per tab: another tab may have reused it for a different event
+        if (isOtherBackupEvent(entry, rn, eventKey)) {
+          this.logger.debug('Backup entry ' + rn + ' now holds another event, skipping: ' + eventKey)
+          this.#releaseSkippedSend(sendOULFlag, eventKey, rn)
+          return
+        }
+      }
+
+      await this.#fireRequest(url, tries, skipARP, sendOULFlag, evtName, lockOpts)
+    }).catch((e) => {
+      if (!callbackRan) {
+        // Locks unusable here (e.g. opaque origin): send without dedupe rather than lose the event
+        this.logger.debug('Lock request failed, sending without lock: ' + eventKey, e)
+        sendWithoutLock()
+      } else {
+        this.logger.error('Error while sending locked request: ' + eventKey, e)
+      }
+    })
+  }
+
+  // blockRequest: with no gcookie yet, hold other requests until this one returns one
+  // isOULInProgress: hold other requests until the login response sets the new identity
+  #setInFlightFlags (sendOULFlag, rn, eventKey) {
+    if (!isValueValid(this.device.gcookie)) {
+      // The request that closes the gate owns it: if it is skipped, no response will reach this tab to open it
+      if (!this.instanceManager.state.blockRequest) {
+        this.#blockOwnerKey = eventKey
+      }
+      this.instanceManager.state.blockRequest = true
+    } else {
+      // The owner's response has set the gcookie: a later skip of its key must not reopen a gate closed since
+      this.#blockOwnerKey = undefined
+    }
+    if (sendOULFlag) {
+      // The login that opens the gate owns it, so its response (by rn) or a skip (by key) can close it.
+      // Replays need this: only live logins are registered in saveAndFireRequest. A login sent while
+      // another holds the gate leaves that one's registration alone.
+      if (!this.instanceManager.isOULInProgress && rn !== undefined && eventKey) {
+        this.instanceManager.oulReqN = parseInt(rn)
+        this.instanceManager.oulEventKey = eventKey
+      }
+      this.instanceManager.isOULInProgress = true
+    }
+  }
+
+  // Our login was dropped, or its entry is gone: no response will reach this tab to clear the flag.
+  // Keeps this tab's identity rather than reading another tab's from storage.
+  // Matched by event key, not rn: a stale attempt for another tab's login under a reused rn must not clear it.
+  #releaseSkippedLogin (sendOULFlag, eventKey) {
+    if (sendOULFlag && this.instanceManager.isOULInProgress && eventKey &&
+      this.instanceManager.oulEventKey === eventKey) {
+      this.instanceManager.isOULInProgress = false
+    }
+  }
+
+  #releaseSkippedSend (sendOULFlag, eventKey, rn) {
+    this.#releaseSkippedLogin(sendOULFlag, eventKey)
+    if (eventKey && this.#sentEventKeys[rn] === eventKey) {
+      delete this.#sentEventKeys[rn]
+    }
+    if (isValueValid(this.device.gcookie) || this.instanceManager.isOULInProgress) {
+      return
+    }
+    if (isValueValid(this.device.refreshGuid()) || (eventKey && this.#blockOwnerKey === eventKey)) {
+      this.#blockOwnerKey = undefined
+      this.instanceManager.state.blockRequest = false
+    }
+  }
+
+  // The identity a live send is created under. Logins carry neither gcookie nor ARP, and
+  // skipARP sends no stored ARP, so no ARP is recorded for them.
+  #recordIdentity (skipARP, sendOULFlag) {
+    return {
+      gcookie: this.device.gcookie,
+      arp: sendOULFlag || skipARP === true ? undefined : this.#readARP()
+    }
+  }
+
   // ANCHOR - Requests get fired from here
-  #fireRequest (url, tries, skipARP, sendOULFlag, evtName) {
+  #fireRequest (url, tries, skipARP, sendOULFlag, evtName, lockOpts = {}) {
+    const { eventKey, isOptIn = false, optInUser, retryAttempt = 0, ownReqN } = lockOpts
+    // The recorded identity is used only when the app has switched to another user since the request
+    // was made. For the same user the current gcookie and ARP are used, as on master, so a later
+    // opt-out (A -> A:OO) still drops it and retries don't send stale ARP. Recorded without a gcookie
+    // means this browser had no identity yet: use the one the first response sets.
+    const recorded = lockOpts.identity
+    const identity = recorded && isValueValid(recorded.gcookie) &&
+      getOptInUser(recorded.gcookie) !== getOptInUser(this.device.gcookie)
+      ? recorded
+      : null
+    const gcookie = identity ? identity.gcookie : this.device.gcookie
+    const originalUrl = url
+    // Own number, not REQ_N: after the async lock REQ_N may already count later requests
+    const gateReqN = ownReqN ?? this.instanceManager.state.globalCache.REQ_N
     // Check if SDK is muted (for churned accounts) - drop request silently
     const muteExpiry = this.instanceManager.storage.readFromLSorCookie(MUTE_EXPIRY_KEY)
     if (muteExpiry && muteExpiry > 0 && Date.now() < muteExpiry) {
       const rn = parseInt(getURLParam(url, 'rn'))
-      this.instanceManager.storage.removeBackup(rn, this.logger)
+      this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
       this.logger.debug('Request dropped - SDK is muted until ' + new Date(muteExpiry).toISOString())
-      return
+      this.#releaseSkippedLogin(sendOULFlag, eventKey)
+      // Nothing is sent while muted, so no response would clear an identity block set for this request
+      this.instanceManager.state.blockRequest = false
+      return Promise.resolve()
     }
 
-    if (this.#dropRequestDueToOptOut()) {
+    if (this.#dropRequestDueToOptOut(isOptIn, optInUser, gcookie)) {
       const rn = parseInt(getURLParam(url, 'rn'))
-      this.instanceManager.storage.removeBackup(rn, this.logger)
-      this.logger.debug('req dropped due to optout cookie: ' + this.device.gcookie)
-      return
+      this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
+      this.logger.debug('req dropped due to optout cookie: ' + gcookie)
+      this.#releaseSkippedLogin(sendOULFlag, eventKey)
+      return Promise.resolve()
     }
 
-    // set a request in progress
-    // so that if gcookie is not present, no other request can be made asynchronusly
-    if (!isValueValid(this.device.gcookie)) {
-      this.instanceManager.state.blockRequest = true
-    }
+    // Mute and opt-out are already checked above, so set the flags directly
+    this.#setInFlightFlags(sendOULFlag, lockOpts.rn, eventKey)
     /**
      * if the gcookie is null
      * and the request is not the first request
@@ -196,39 +366,45 @@ export default class RequestDispatcher {
 
     if (evtName && evtName === WZRK_FETCH) {
       // New retry mechanism
-      if (!isValueValid(this.device.gcookie) && (this.instanceManager.state.globalCache.RESP_N < this.instanceManager.state.globalCache.REQ_N - 1)) {
+      if (!isValueValid(gcookie) && (this.instanceManager.state.globalCache.RESP_N < gateReqN - 1)) {
         setTimeout(() => {
           this.logger.debug(`retrying fire request for url: ${url}, tries: ${this.networkRetryCount}`)
-          this.#fireRequest(url, undefined, skipARP, sendOULFlag)
+          if (eventKey) {
+            // Same as the unkeyed path: the follow-up drops evtName and skips the gcookie wait
+            this.sendWithLock(originalUrl, skipARP, sendOULFlag, undefined, { ...lockOpts, isLiveSend: false, tries: MAX_TRIES })
+          } else {
+            this.#fireRequest(url, undefined, skipARP, sendOULFlag)
+          }
         }, this.getDelayFrequency())
-        return
+        return Promise.resolve()
       }
     } else {
       // Skip retry for OUL requests -- they must be sent immediately since they
       // establish the new user identity and will set the gcookie on response.
       if (!sendOULFlag &&
-        !isValueValid(this.device.gcookie) &&
-        (this.instanceManager.state.globalCache.RESP_N < this.instanceManager.state.globalCache.REQ_N - 1) &&
+        !isValueValid(gcookie) &&
+        (this.instanceManager.state.globalCache.RESP_N < gateReqN - 1) &&
         tries < MAX_TRIES) {
         // if ongoing First Request is in progress, initiate retry
         setTimeout(() => {
           this.logger.debug(`retrying fire request for url: ${url}, tries: ${tries}`)
-          this.#fireRequest(url, tries + 1, skipARP, sendOULFlag)
+          if (eventKey) {
+            this.sendWithLock(originalUrl, skipARP, sendOULFlag, evtName, { ...lockOpts, isLiveSend: false, tries: tries + 1 })
+          } else {
+            this.#fireRequest(url, tries + 1, skipARP, sendOULFlag)
+          }
         }, 50)
-        return
+        return Promise.resolve()
       }
     }
 
-    // set isOULInProgress to true
-    // when sendOULFlag is set to true
+    // Login requests carry no gcookie or ARP; isOULInProgress is set in #setInFlightFlags
     if (!sendOULFlag) {
-      if (isValueValid(this.device.gcookie)) {
+      if (isValueValid(gcookie)) {
         // add gcookie to url
-        url = addToURL(url, 'gc', this.device.gcookie)
+        url = addToURL(url, 'gc', gcookie)
       }
-      url = this.#addARPToRequest(url, skipARP)
-    } else {
-      this.instanceManager.isOULInProgress = true
+      url = this.#addARPToRequest(url, skipARP, identity)
     }
 
     url = addToURL(url, 'tries', tries) // Add tries to URL
@@ -246,8 +422,12 @@ export default class RequestDispatcher {
       url = url.replace('chrome-extension:', 'https:')
     }
 
+    if (eventKey) {
+      this.#sentEventKeys[getURLParam(originalUrl, 'rn')] = eventKey
+    }
+
     // Prepare request with optional encryption
-    this.#prepareEncryptedRequest(url)
+    return this.#prepareEncryptedRequest(url)
       .then((requestConfig) => {
         // TODO: Try using Function constructor instead of appending script.
         var ctCbScripts = document.getElementsByClassName('ct-jp-cb')
@@ -260,19 +440,28 @@ export default class RequestDispatcher {
         // If fallback is active, use JSONP regardless of encryption setting
         const shouldUseJSONP = (!this.enableFetchApi && !this.enableEncryptionInTransit) || requestConfig.useFallback
         if (shouldUseJSONP) {
-          const s = document.createElement('script')
-          s.setAttribute('type', 'text/javascript')
-          s.setAttribute('src', requestConfig.url)
-          s.setAttribute('class', 'ct-jp-cb')
-          s.setAttribute('rel', 'nofollow')
-          s.async = true
-          s.onerror = () => {
-            this.#scheduleRetryViaJSONP(requestConfig.url)
-          }
-          document.getElementsByTagName('head')[0].appendChild(s)
-          this.logger.debug('req snt -> url: ' + requestConfig.url)
+          return new Promise((resolve) => {
+            const s = document.createElement('script')
+            s.setAttribute('type', 'text/javascript')
+            s.setAttribute('src', requestConfig.url)
+            s.setAttribute('class', 'ct-jp-cb')
+            s.setAttribute('rel', 'nofollow')
+            s.async = true
+            s.onload = () => resolve()
+            s.onerror = () => {
+              if (eventKey) {
+                this.#scheduleRetry(requestConfig.url, retryAttempt, (nextAttempt) => this.sendWithLock(originalUrl, skipARP, sendOULFlag, evtName, { ...lockOpts, isLiveSend: false, retryAttempt: nextAttempt }))
+              } else {
+                this.#scheduleRetryViaJSONP(requestConfig.url)
+              }
+              resolve()
+            }
+            document.getElementsByTagName('head')[0].appendChild(s)
+            this.logger.debug('req snt -> url: ' + requestConfig.url)
+          })
         } else {
-          this.handleFetchResponse(requestConfig.url, requestConfig.originalUrl)
+          const lockCtx = eventKey ? { url: originalUrl, skipARP, sendOULFlag, evtName, lockOpts: { ...lockOpts, retryAttempt } } : undefined
+          return this.handleFetchResponse(requestConfig.url, requestConfig.originalUrl, 0, lockCtx)
         }
       })
       .catch((error) => {
@@ -290,12 +479,31 @@ export default class RequestDispatcher {
     this.#fireRequest(url, 1, skipARP, sendOULFlag, evtName)
   }
 
-  #dropRequestDueToOptOut () {
-    if (this.instanceManager.state.isOptInRequest || !isValueValid(this.device.gcookie) || !isString(this.device.gcookie)) {
+  // gcookie: the one this attempt is sent with
+  #dropRequestDueToOptOut (isOptIn = false, optInUser, gcookie = this.device.gcookie) {
+    if (this.instanceManager.state.isOptInRequest || !isValueValid(gcookie) || !isString(gcookie)) {
       this.instanceManager.state.isOptInRequest = false
       return false
     }
-    return this.device.gcookie.slice(-3) === OPTOUT_COOKIE_ENDSWITH
+    // Per-request opt-in (carried through retries and replays); never touches the shared flag.
+    // It bypasses opt-out only for the user who opted in, with or without the ':OO' suffix: the app
+    // may have switched to another user since the request was made.
+    if (isOptIn && isValueValid(optInUser) && getOptInUser(gcookie) === optInUser) {
+      return false
+    }
+    return gcookie.slice(-3) === OPTOUT_COOKIE_ENDSWITH
+  }
+
+  /**
+   * Returns (and forgets) the event key last sent under this request number,
+   * so the response only removes the backup entry it acknowledges.
+   * @param {number|string} rn
+   * @returns {string|undefined}
+   */
+  takeSentEventKey (rn) {
+    const eventKey = this.#sentEventKeys[rn]
+    delete this.#sentEventKeys[rn]
+    return eventKey
   }
 
   #addUseIPToRequest (pageLoadUrl) {
@@ -306,23 +514,43 @@ export default class RequestDispatcher {
     return addToURL(pageLoadUrl, USEIP_KEY, useIP ? 'true' : 'false')
   };
 
-  #addARPToRequest (url, skipResARP) {
+  // identity: recorded with a live send; its ARP is used as recorded, even when there was none
+  #addARPToRequest (url, skipResARP, identity) {
     if (skipResARP === true) {
       const _arp = {}
       _arp.skipResARP = true
       return addToURL(url, 'arp', compressData(JSON.stringify(_arp), this.logger))
     }
     if (this.instanceManager.storage._isLocalStorageSupported()) {
-      const arpData = this.instanceManager.storage.readFromLSorCookie(ARP_COOKIE)
-      if (arpData) {
-        delete arpData.d_e
+      let arpData
+      if (identity) {
+        arpData = identity.arp
+      } else {
+        arpData = this.instanceManager.storage.readFromLSorCookie(ARP_COOKIE)
+        if (arpData) {
+          delete arpData.d_e
+        }
       }
       return addToURL(url, 'arp', compressData(JSON.stringify(arpData), this.logger))
     }
     return url
   }
 
-  handleFetchResponse (encryptedUrl, originalUrl, retryCount = 0) {
+  // A copy without d_e, so later changes to the stored ARP don't reach a recorded identity
+  #readARP () {
+    if (!this.instanceManager.storage._isLocalStorageSupported()) {
+      return undefined
+    }
+    const arpData = this.instanceManager.storage.readFromLSorCookie(ARP_COOKIE)
+    if (!arpData || typeof arpData !== 'object') {
+      return arpData
+    }
+    const copy = { ...arpData }
+    delete copy.d_e
+    return copy
+  }
+
+  handleFetchResponse (encryptedUrl, originalUrl, retryCount = 0, lockCtx = undefined) {
     const fetchOptions = {
       method: 'GET',
       headers: {
@@ -355,8 +583,11 @@ export default class RequestDispatcher {
             // Retry with JSONP using the original unencrypted URL
             if (originalUrl && originalUrl !== encryptedUrl) {
               this.logger.debug('Retrying request via JSONP without encryption')
-              this.#retryViaJSONP(originalUrl)
-              return null // Signal that we've handled this via JSONP
+              // Returned so a held lock stays held until the fallback script finishes
+              const onError = lockCtx
+                ? () => this.#scheduleRetry(originalUrl, lockCtx.lockOpts.retryAttempt, (nextAttempt) => this.sendWithLock(lockCtx.url, lockCtx.skipARP, lockCtx.sendOULFlag, lockCtx.evtName, { ...lockCtx.lockOpts, isLiveSend: false, retryAttempt: nextAttempt }))
+                : undefined
+              return this.#retryViaJSONP(originalUrl, 0, onError).then(() => null) // null signals it was handled via JSONP
             }
 
             throw new Error(`Encryption not enabled for account: ${response.statusText}`)
@@ -367,7 +598,7 @@ export default class RequestDispatcher {
             if (retryCount < 3) {
               this.logger.debug(`Retrying request due to 420 error, attempt ${retryCount + 1} of 3`)
               // Retry the same encrypted request
-              return this.handleFetchResponse(encryptedUrl, originalUrl, retryCount + 1)
+              return this.handleFetchResponse(encryptedUrl, originalUrl, retryCount + 1, lockCtx)
             } else {
               this.logger.error('Failed to decrypt payload after 3 retries')
               throw new Error('Failed to decrypt payload')
@@ -450,7 +681,11 @@ export default class RequestDispatcher {
             return
           } else if (error.message.includes('Network response was not ok')) {
             this.logger.error('Network response was not ok', error)
-            this.#scheduleRetryViaFetch(encryptedUrl, originalUrl, retryCount)
+            if (lockCtx) {
+              this.#scheduleRetry(encryptedUrl, lockCtx.lockOpts.retryAttempt, (nextAttempt) => this.sendWithLock(lockCtx.url, lockCtx.skipARP, lockCtx.sendOULFlag, lockCtx.evtName, { ...lockCtx.lockOpts, isLiveSend: false, retryAttempt: nextAttempt }))
+            } else {
+              this.#scheduleRetryViaFetch(encryptedUrl, originalUrl, retryCount)
+            }
             return
           }
         }
