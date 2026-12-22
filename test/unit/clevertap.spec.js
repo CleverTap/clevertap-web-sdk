@@ -564,6 +564,7 @@ describe('clevertap.js', function () {
         expect(data).toMatchObject({ us: 'email', um: 'newsletter', uc: 'winter' })
       } finally {
         window.history.replaceState({}, '', previousUrl)
+        getURLParams.mockReset()
       }
     })
 
@@ -577,6 +578,21 @@ describe('clevertap.js', function () {
         expect(data.us).toBe('email')
       } finally {
         window.history.replaceState({}, '', previousUrl)
+        getURLParams.mockReset()
+      }
+    })
+
+    test('should not include the fragment in a campaign value', () => {
+      const previousUrl = window.location.href
+      getURLParams.mockImplementation(jest.requireActual('../../src/util/url').getURLParams)
+      try {
+        window.history.replaceState({}, '', '/?utm_source=email#details')
+        this.clevertap.pageChanged()
+        const data = JSON.parse(compressData.mock.calls[0][0])
+        expect(data.us).toBe('email')
+      } finally {
+        window.history.replaceState({}, '', previousUrl)
+        getURLParams.mockReset()
       }
     })
 

@@ -1213,10 +1213,7 @@ export default class CleverTap {
     ) {
       dismissActiveCampaigns()
     }
-    const [pageURL, fragment = ''] = currLocation.toLowerCase().split('#', 2)
-    // Preserve attribution from hash-based routes when there is no standard query.
-    const attributionURL = !pageURL.includes('?') && /^!?\//.test(fragment) ? fragment : pageURL
-    const urlParams = getURLParams(attributionURL)
+    const urlParams = getURLParams(currLocation.toLowerCase())
     // -- update page count
     const obj = this.#session.getSessionCookieObject()
     let pgCount = (typeof obj.p === 'undefined') ? 0 : obj.p

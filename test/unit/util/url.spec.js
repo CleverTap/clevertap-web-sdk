@@ -18,8 +18,20 @@ describe('util/url', function () {
       expect(getURLParams('https://example.com/?utm_source=email#details')).toEqual({ utm_source: 'email' })
     })
 
-    test('should ignore query-like text in a URL fragment', () => {
-      expect(getURLParams('https://example.com/#details?utm_source=email')).toEqual({})
+    test.each(['#/route', '#!/route', '#promo', '#!promo', '#'])('should read the query inside the hash (%s)', (hash) => {
+      expect(getURLParams(`https://example.com/${hash}?e=a%40b.com&wzrk_ex=0`)).toEqual({ e: 'a@b.com', wzrk_ex: '0' })
+    })
+
+    test('should read both the standard query and the query inside the hash', () => {
+      expect(getURLParams('https://example.com/?gclid=X#/route?utm_source=Y')).toEqual({ gclid: 'X', utm_source: 'Y' })
+    })
+
+    test('should prefer the standard query when both have the same param', () => {
+      expect(getURLParams('https://example.com/?utm_source=a#/route?utm_source=b')).toEqual({ utm_source: 'a' })
+    })
+
+    test('should ignore a fragment without a query', () => {
+      expect(getURLParams('https://example.com/#utm_source=email')).toEqual({})
     })
 
     test('should support a query-only string and percent-encoded hashes', () => {
@@ -53,8 +65,12 @@ describe('util/url', function () {
       expect(getURLParam('https://example.com/?foo=a%23b#details', 'foo')).toBe('a#b')
     })
 
-    test('should ignore query-like text in a URL fragment or path', () => {
-      expect(getURLParam('https://example.com/#details?foo=bar', 'foo')).toBe('')
+    test('should read a param inside the hash, after the standard query', () => {
+      expect(getURLParam('https://example.com/#/route?foo=bar', 'foo')).toBe('bar')
+      expect(getURLParam('https://example.com/?foo=a#/route?foo=b', 'foo')).toBe('a')
+    })
+
+    test('should ignore query-like text in a path', () => {
       expect(getURLParam('https://example.com/path&foo=bar', 'foo')).toBe('')
     })
 

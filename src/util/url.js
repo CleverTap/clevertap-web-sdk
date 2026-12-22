@@ -8,29 +8,33 @@ const decode = function (s) {
   return replacement
 }
 
-const getQuery = (url) => {
-  const queryIndex = url.indexOf('?')
-  const fragmentIndex = url.indexOf('#')
-  if (queryIndex === -1 || (fragmentIndex !== -1 && fragmentIndex < queryIndex)) return ''
-  return url.slice(queryIndex + 1, fragmentIndex === -1 ? undefined : fragmentIndex)
+// The query before the '#', then the query inside the hash (hash-based routes), whichever exist
+const getQueries = (url) => {
+  const hashIndex = url.indexOf('#')
+  const parts = hashIndex === -1 ? [url] : [url.slice(0, hashIndex), url.slice(hashIndex + 1)]
+  return parts
+    .filter(part => part.includes('?'))
+    .map(part => part.slice(part.indexOf('?') + 1))
 }
 
 export const getURLParams = (url) => {
   const urlParams = {}
-  const query = getQuery(url)
-  const search = /([^&=]+)=?([^&]*)/g
-  let match = search.exec(query)
-  while (match) {
-    urlParams[decode(match[1])] = decode(match[2])
-    match = search.exec(query)
-  }
+  // The query before the '#' is read last, so it wins when both have the same param
+  getQueries(url).reverse().forEach(query => {
+    const search = /([^&=]+)=?([^&]*)/g
+    let match = search.exec(query)
+    while (match) {
+      urlParams[decode(match[1])] = decode(match[2])
+      match = search.exec(query)
+    }
+  })
   return urlParams
 }
 
 export const getURLParam = (url, param) => {
   if (url === '' || param === '') return ''
   const prefix = `${param}=`
-  const match = getQuery(url).split('&').find(part => part.startsWith(prefix))
+  const match = getQueries(url).join('&').split('&').find(part => part.startsWith(prefix))
   return match === undefined ? '' : decode(match.slice(prefix.length))
 }
 
