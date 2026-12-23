@@ -28,6 +28,33 @@ export const getBackupEntryTs = (entry) => {
 }
 
 /**
+ * Key for a backup entry written by an older SDK, which stores no eid: derived from its rn and request time,
+ * so every tab that replays it locks the same name.
+ * @param {string|number} rn
+ * @param {{ q?: string }} entry
+ * @returns {string}
+ */
+export const getLegacyBackupKey = (rn, entry) => 'legacy-' + rn + '-' + getURLParam(entry && entry.q, 'i')
+
+/**
+ * Whether the entry now stored at rn is a different event from eventKey (rn is only unique per tab).
+ * Entries without an eid are compared by their derived legacy key when eventKey is one.
+ * @param {{ q?: string, eid?: string }} entry
+ * @param {string|number} rn
+ * @param {string} eventKey
+ * @returns {boolean}
+ */
+export const isOtherBackupEvent = (entry, rn, eventKey) => {
+  if (!entry) {
+    return false
+  }
+  if (entry.eid) {
+    return entry.eid !== eventKey
+  }
+  return typeof eventKey === 'string' && eventKey.indexOf('legacy-') === 0 && getLegacyBackupKey(rn, entry) !== eventKey
+}
+
+/**
  * Size of the string that would be written to localStorage for WZRK_L
  * (encodeURIComponent(JSON.stringify(...)) as used by saveToLSorCookie).
  * @param {object} backupMap
