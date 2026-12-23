@@ -175,9 +175,19 @@ describe('visualBuilder/serverSession', () => {
       expect(getEditorApiBase(account)).toBe('https://eu1.wizrocketedit.net')
     })
 
-    test('falls back to dataPostURL host', () => {
+    test('uses <region>.api.clevertap.com by default', () => {
       const account = new Account({ id: 'WWW-WWW-WWRZ' }, 'in1')
-      expect(getEditorApiBase(account)).toBe('https://in1.clevertap-prod.com')
+      expect(getEditorApiBase(account)).toBe('https://in1.api.clevertap.com')
+    })
+
+    test('uses the default region when none is set', () => {
+      const account = new Account({ id: 'WWW-WWW-WWRZ' })
+      expect(getEditorApiBase(account)).toBe('https://eu1.api.clevertap.com')
+    })
+
+    test('uses the dataPostURL host for a custom targetDomain', () => {
+      const account = new Account({ id: 'WWW-WWW-WWRZ' }, '', 'proxy.example.com')
+      expect(getEditorApiBase(account)).toBe('https://proxy.example.com')
     })
   })
 
@@ -195,13 +205,13 @@ describe('visualBuilder/serverSession', () => {
       })
       const api = createEditorApi({
         accountId: 'WWW-WWW-WWRZ',
-        apiBase: 'https://eu1.clevertap-prod.com',
+        apiBase: 'https://eu1.api.clevertap.com',
         logger: { debug: jest.fn() }
       })
       return api.auth('the-handle', 30000).then((result) => {
         expect(result.sessionId).toBe('s1')
         expect(global.fetch).toHaveBeenCalledWith(
-          'https://eu1.clevertap-prod.com/editor/auth',
+          'https://eu1.api.clevertap.com/editor/auth',
           expect.objectContaining({
             method: 'POST',
             mode: 'cors',
@@ -223,7 +233,7 @@ describe('visualBuilder/serverSession', () => {
       })
       const api = createEditorApi({
         accountId: 'acc',
-        apiBase: 'https://eu1.clevertap-prod.com'
+        apiBase: 'https://eu1.api.clevertap.com'
       })
       return api.meta('h', 42).then(() => {
         expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
@@ -240,7 +250,7 @@ describe('visualBuilder/serverSession', () => {
       })
       const api = createEditorApi({
         accountId: 'acc',
-        apiBase: 'https://eu1.clevertap-prod.com'
+        apiBase: 'https://eu1.api.clevertap.com'
       })
       return api.saveContent('h', [{ url: 'https://x.com', selectorData: [] }]).then(() => {
         expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
@@ -257,7 +267,7 @@ describe('visualBuilder/serverSession', () => {
       })
       const api = createEditorApi({
         accountId: 'acc',
-        apiBase: 'https://eu1.clevertap-prod.com'
+        apiBase: 'https://eu1.api.clevertap.com'
       })
       return api.preview('sealed').then((res) => {
         expect(res.details).toHaveLength(1)
@@ -274,7 +284,7 @@ describe('visualBuilder/serverSession', () => {
       })
       const api = createEditorApi({
         accountId: 'acc',
-        apiBase: 'https://eu1.clevertap-prod.com',
+        apiBase: 'https://eu1.api.clevertap.com',
         logger: { debug: jest.fn() }
       })
       return api.auth('bad', 1).then(
@@ -298,7 +308,7 @@ describe('visualBuilder/serverSession', () => {
           statusText: 'Status text',
           json: () => Promise.reject(new Error('not json'))
         })
-        const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.clevertap-prod.com' })
+        const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.api.clevertap.com' })
         return api.auth('h', 30400).then(
           () => {
             throw new Error('expected auth to reject')
@@ -313,7 +323,7 @@ describe('visualBuilder/serverSession', () => {
 
     const failWith = (status, json) => {
       global.fetch = jest.fn().mockResolvedValue({ ok: false, status, statusText: 'Status text', json })
-      const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.clevertap-prod.com' })
+      const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.api.clevertap.com' })
       return api.auth('h', 30400).then(
         () => { throw new Error('expected auth to reject') },
         (err) => err
@@ -352,7 +362,7 @@ describe('visualBuilder/serverSession', () => {
 
     test('reports a network failure as status 0', () => {
       global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'))
-      const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.clevertap-prod.com' })
+      const api = createEditorApi({ accountId: 'acc', apiBase: 'https://eu1.api.clevertap.com' })
       return api.preview('b').then(
         () => {
           throw new Error('expected preview to reject')
@@ -390,7 +400,7 @@ describe('visualBuilder/serverSession', () => {
       const logger = { debug: jest.fn(), error: jest.fn() }
       const renderVisualBuilder = jest.fn()
       return startServerSessionPreview({
-        account: { id: 'acc', editorApiURL: 'https://eu1.clevertap-prod.com' },
+        account: { id: 'acc', editorApiURL: 'https://eu1.api.clevertap.com' },
         logger,
         renderVisualBuilder
       }).then(() => {
