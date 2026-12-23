@@ -89,7 +89,7 @@ export default class Account {
   }
 
   /**
-   * Optional override for the Visual Editor LC host (defaults to the same host as dataPostURL).
+   * Optional override for the Visual Editor LC host (see getEditorApiBase for the default).
    * Ops can point this at a dedicated editor domain without an SDK release.
    */
   get editorApiURL () {
