@@ -1,3 +1,4 @@
+import { DEFAULT_REGION, EDITOR_API_DOMAIN, TARGET_DOMAIN, TARGET_PROTOCOL } from '../../../options'
 import { WVE_EDITOR } from '../builder_constants'
 import { createEditorApi, EditorApiError } from './api'
 import {
@@ -103,8 +104,10 @@ export function getEditorApiBase (account) {
   if (account?.editorApiURL) {
     return String(account.editorApiURL).replace(/\/$/, '')
   }
-  // Day-1: same LC host as event ingestion. A dedicated editor hostname can be injected later
-  // via Account.editorApiURL with zero SDK logic change.
+  if (account?.targetDomain === TARGET_DOMAIN) {
+    return `${TARGET_PROTOCOL}//${account.region || DEFAULT_REGION}.${EDITOR_API_DOMAIN}`
+  }
+  // Custom targetDomain (staging, customer proxy): same host as event ingestion.
   if (typeof account?.dataPostURL === 'string') {
     try {
       const u = new URL(account.dataPostURL)
