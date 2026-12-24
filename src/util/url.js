@@ -1,21 +1,21 @@
-const parseQuery = (url) => {
-  const queries = url.split('#')
-    .filter(part => part.includes('?'))
-    .map(part => part.slice(part.indexOf('?') + 1))
-  return new URLSearchParams(queries.join('&'))
-}
+const getQueries = (url) => url.split('#')
+  .filter(part => part.includes('?'))
+  .map(part => part.slice(part.indexOf('?') + 1))
 
 export const getURLParams = (url) => {
   const urlParams = {}
-  parseQuery(url).forEach((value, key) => {
-    urlParams[key] = value
+  // The query before the '#' is read last, so it wins when both have the same param
+  getQueries(url).reverse().forEach(query => {
+    new URLSearchParams(query).forEach((value, key) => {
+      urlParams[key] = value
+    })
   })
   return urlParams
 }
 
 export const getURLParam = (url, param) => {
   if (url === '' || param === '') return ''
-  return parseQuery(url).get(param) || ''
+  return getURLParams(url)[param] || ''
 }
 
 export const getDomain = (url) => {
