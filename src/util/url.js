@@ -1,36 +1,21 @@
-const decode = function (s) {
-  let replacement = s.replace(/\+/g, ' ') // Regex for replacing addition symbol with a space
-  try {
-    replacement = decodeURIComponent(replacement)
-  } catch (e) {
-    // eat
-  }
-  return replacement
-}
+const getQueries = (url) => url.split('#')
+  .filter(part => part.includes('?'))
+  .map(part => part.slice(part.indexOf('?') + 1))
 
 export const getURLParams = (url) => {
   const urlParams = {}
-  const idx = url.indexOf('?')
-
-  if (idx > 1) {
-    const uri = url.substring(idx + 1)
-    let match
-    const search = /([^&=]+)=?([^&]*)/g
-    match = search.exec(uri)
-    while (match) {
-      urlParams[decode(match[1])] = decode(match[2])
-      match = search.exec(uri)
-    }
-  }
+  // The query before the '#' is read last, so it wins when both have the same param
+  getQueries(url).reverse().forEach(query => {
+    new URLSearchParams(query).forEach((value, key) => {
+      urlParams[key] = value
+    })
+  })
   return urlParams
 }
 
 export const getURLParam = (url, param) => {
   if (url === '' || param === '') return ''
-  const paramPrefix = url.includes(`?${param}=`) ? `?${param}=` : `&${param}=`
-  if (!url.includes(paramPrefix)) return ''
-  const paramValue = url.split(paramPrefix)[1].split('&')[0]
-  return decode(paramValue)
+  return getURLParams(url)[param] || ''
 }
 
 export const getDomain = (url) => {
