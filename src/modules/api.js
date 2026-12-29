@@ -58,7 +58,8 @@ export default class CleverTapAPI {
       respNumber = 0
     }
 
-    this.#instanceManager.storage.removeBackup(respNumber, this.#logger)
+    const sentEventKey = this.#request?.dispatcher?.takeSentEventKey?.(respNumber)
+    this.#instanceManager.storage.removeBackup(respNumber, this.#logger, sentEventKey)
 
     if (respNumber > this.#instanceManager.state.globalCache.REQ_N) {
       // request for some other user so ignore

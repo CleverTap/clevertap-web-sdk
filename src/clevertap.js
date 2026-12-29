@@ -1077,10 +1077,10 @@ export default class CleverTap {
     // - Pending OUL in WZRK_L: keep block, replay OUL only (bypasses block via fireRequest).
     // - No pending OUL and no gcookie: clear stale block so pageChanged can bootstrap identity again.
     if (this.#instanceManager.state.blockRequest === true) {
-      const oulRequestNs = this.#instanceManager.storage.getMetaProp('OUL_REQUESTS') || []
+      // Same check replay uses, so a login found here is one replay will send
       const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME) || {}
-      const hasPendingOULBackup = oulRequestNs.some(
-        (rn) => backupMap[rn] != null || backupMap[String(rn)] != null
+      const hasPendingOULBackup = Object.keys(backupMap).some(
+        (rn) => backupMap[rn] != null && this.#instanceManager.storage.isBackupEntryOUL(backupMap[rn], rn)
       )
 
       if (hasPendingOULBackup) {
@@ -1390,12 +1390,17 @@ export default class CleverTap {
       console.error('setOffline should be called with a value of type boolean')
       return
     }
-    // Check if the offline state is changing from true to false
-    // If offline is being disabled (arg is false), process any cached events
-    if (this.#instanceManager.state.offline !== arg && !arg) {
+    const isBackOnline = this.#instanceManager.state.offline && !arg
+    // Set first: backup events are not processed while offline
+    this.#instanceManager.state.offline = arg
+    if (isBackOnline) {
+      // Events may have been queued since the last replay, so allow another one. Only with Web Locks: without
+      // them a second replay would resend events this page has already sent and is awaiting a response for.
+      if (navigator.locks) {
+        this.#request.processedBackup = false
+      }
       this.#request.processBackupEvents()
     }
-    this.#instanceManager.state.offline = arg
   }
 
   delayEvents (arg) {

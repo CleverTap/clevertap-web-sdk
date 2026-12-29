@@ -66,6 +66,9 @@ export default class Privacy extends Array {
           profileObj[CT_OPTOUT_KEY] = optOut
           // should be true when user wants to opt in
           this.#instanceManager.state.isOptInRequest = !optOut
+          if (optOut) {
+            this.#request.cancelQueuedOptIns()
+          }
         }
       }
       if (privacyObj.hasOwnProperty(USEIP_KEY)) {

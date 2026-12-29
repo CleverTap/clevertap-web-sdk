@@ -778,7 +778,7 @@ export const arp = (jsonMap, instanceStorage = StorageManager, instanceState = $
         storage.saveToLSorCookie(ARP_COOKIE, arpFromStorage)
       } else {
         // Fill a zero j once from a later response of the same i
-        const latestArp = storage.readFromLSorCookie(ARP_COOKIE, true)
+        const latestArp = storage.readFromLSorCookie(ARP_COOKIE, { skipCache: true })
         const jKey = Object.keys(jsonMap).find((key) => key.startsWith(ARP_J_KEY))
         const iKey = jKey != null ? ARP_I_KEY + jKey.slice(ARP_J_KEY.length) : null
         if (latestArp != null && jKey != null &&
