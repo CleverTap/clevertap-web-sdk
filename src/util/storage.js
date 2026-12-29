@@ -412,6 +412,7 @@ export const $ct = {
   broadDomain: null,
   webPushEnabled: null,
   campaignDivMap: {},
+  pendingCampaigns: {}, // campaigns waiting for their delivery trigger, by campaign id
   currentSessionId: null,
   wiz_counter: 0, // to keep track of number of times we load the body
   notifApi: {
