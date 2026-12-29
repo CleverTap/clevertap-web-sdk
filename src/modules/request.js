@@ -77,7 +77,7 @@ export default class RequestManager {
       return
     }
 
-    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
+    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, { skipCache: true })
     if (typeof backupMap === 'undefined' || backupMap === null) {
       return
     }
@@ -115,6 +115,9 @@ export default class RequestManager {
    * @param {Set<string>|null} openTabLocks - tab locks currently held or requested; null replays every login
    */
   #replayBackups (backupMap, oulOnly, openTabLocks) {
+    // Events held back by a login in progress belong to the new user: sent now, they could go out without a
+    // gcookie. Replay only the login; its response processes the rest, so leave that pass available.
+    const holdForLogin = !oulOnly && this.#instanceManager.isOULInProgress
     try {
       for (const idx in backupMap) {
         if (backupMap.hasOwnProperty(idx)) {
@@ -126,7 +129,7 @@ export default class RequestManager {
             }
 
             const isOULRequest = this.#instanceManager.storage.isBackupEntryOUL(backupEvent, idx)
-            const shouldProcess = oulOnly ? isOULRequest : true
+            const shouldProcess = oulOnly || holdForLogin ? isOULRequest : true
 
             const creatorTabId = getEventTabId(backupEvent.eid)
             if (isOULRequest && openTabLocks && creatorTabId && creatorTabId !== _tabId &&
@@ -146,7 +149,7 @@ export default class RequestManager {
       }
     } finally {
       this.processingBackup = false
-      this.processedBackup = true
+      this.processedBackup = !holdForLogin
     }
   }
 
@@ -173,7 +176,9 @@ export default class RequestManager {
     const replayEid = backupEvent.eid || getLegacyBackupKey(idx, backupEvent)
     // og is the user who opted in. The dispatcher checks it against the gcookie it sends with, since the
     // app may switch user before the lock callback or a retry runs
-    this.dispatcher.sendWithLock(requestUrl, false, isOULRequest, undefined, {
+    this.dispatcher.sendWithLock({
+      url: requestUrl,
+      sendOULFlag: isOULRequest,
       eventKey: replayEid,
       rn: idx,
       isOptIn: backupEvent.isOptIn === true,
@@ -250,7 +255,7 @@ export default class RequestManager {
     if (!user) {
       return
     }
-    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true) || {}
+    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, { skipCache: true }) || {}
     Object.keys(backupMap).forEach((rn) => {
       const entry = backupMap[rn]
       if (entry && entry.isOptIn && entry.og === user) {
@@ -303,7 +308,7 @@ export default class RequestManager {
     holdTabLock(this.#account.id)
     const eventKey = createEventKey()
     const optInUser = isOptIn ? getOptInUser(this.#device.gcookie) : undefined
-    const backedUp = this.#instanceManager.storage.backupEvent(data, nextReqN, this.#logger, eventKey, isOptIn, optInUser, !!sendOULFlag)
+    const backedUp = this.#instanceManager.storage.backupEvent({ data, reqNo: nextReqN, eventKey, isOptIn, optInUser, isOUL: !!sendOULFlag }, this.#logger)
 
     // Also recorded in OUL_REQUESTS, which older SDKs read
     if (sendOULFlag) {
@@ -329,7 +334,18 @@ export default class RequestManager {
         this.#instanceManager.oulReqN = nextReqN
         this.#instanceManager.oulEventKey = eventKey
       }
-      this.dispatcher.sendWithLock(data, false, sendOULFlag, evtName, { eventKey, rn: nextReqN, ownReqN: nextReqN, isOptIn, optInUser, isLiveSend: true, unbacked: !backedUp })
+      this.dispatcher.sendWithLock({
+        url: data,
+        sendOULFlag,
+        evtName,
+        eventKey,
+        rn: nextReqN,
+        ownReqN: nextReqN,
+        isOptIn,
+        optInUser,
+        isLiveSend: true,
+        unbacked: !backedUp
+      })
     } else {
       this.#logger.debug(`Not fired due to override - ${this.#instanceManager.state.blockRequest} or clearCookie - ${this.#clearCookie} or OUL request in progress - ${this.#instanceManager.isOULInProgress}`)
     }
@@ -337,7 +353,7 @@ export default class RequestManager {
 
   #getNextAvailableReqN () {
     // Read existing backup data to check for conflicts
-    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
+    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, { skipCache: true })
 
     // Use the global counter to ensure unique request numbers across all instances.
     // This prevents JSONP _apiMap collisions where two instances both use rn=1.

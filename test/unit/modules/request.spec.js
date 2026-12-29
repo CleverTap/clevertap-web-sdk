@@ -117,11 +117,11 @@ describe('modules/request', function () {
       requestManager.saveAndFireRequest('http://x.com?d=normal', false)
 
       expect(mockInstanceManager.state.isOptInRequest).toBe(false)
-      expect(mockInstanceManager.storage.backupEvent.mock.calls[0][4]).toBe(true)
-      expect(mockInstanceManager.storage.backupEvent.mock.calls[1][4]).toBe(false)
-      expect(mockInstanceManager.storage.backupEvent.mock.calls[1][5]).toBeUndefined()
-      expect(mockDispatcher.sendWithLock.mock.calls[0][4]).toEqual(expect.objectContaining({ isOptIn: true }))
-      expect(mockDispatcher.sendWithLock.mock.calls[1][4]).toEqual(expect.objectContaining({ isOptIn: false }))
+      expect(mockInstanceManager.storage.backupEvent.mock.calls[0][0].isOptIn).toBe(true)
+      expect(mockInstanceManager.storage.backupEvent.mock.calls[1][0].isOptIn).toBe(false)
+      expect(mockInstanceManager.storage.backupEvent.mock.calls[1][0].optInUser).toBeUndefined()
+      expect(mockDispatcher.sendWithLock.mock.calls[0][0]).toEqual(expect.objectContaining({ isOptIn: true }))
+      expect(mockDispatcher.sendWithLock.mock.calls[1][0]).toEqual(expect.objectContaining({ isOptIn: false }))
     })
 
     test('should back up an opt-in with the user who opted in, without the opt-out suffix', () => {
@@ -131,7 +131,7 @@ describe('modules/request', function () {
 
       built.requestManager.saveAndFireRequest('http://x.com?d=optin', false)
 
-      expect(built.mockInstanceManager.storage.backupEvent.mock.calls[0][5]).toBe('guid-A')
+      expect(built.mockInstanceManager.storage.backupEvent.mock.calls[0][0].optInUser).toBe('guid-A')
     })
 
     test('should not leak the opt-in flag to the next request when the opt-in is muted', () => {
@@ -148,8 +148,8 @@ describe('modules/request', function () {
       requestManager.saveAndFireRequest('http://x.com?d=login', false, true)
       requestManager.saveAndFireRequest('http://x.com?d=evt', false, false, 'evt')
 
-      expect(mockInstanceManager.storage.backupEvent.mock.calls[0][6]).toBe(true)
-      expect(mockInstanceManager.storage.backupEvent.mock.calls[1][6]).toBe(false)
+      expect(mockInstanceManager.storage.backupEvent.mock.calls[0][0].isOUL).toBe(true)
+      expect(mockInstanceManager.storage.backupEvent.mock.calls[1][0].isOUL).toBe(false)
     })
 
     test('should pass who opted in with the live send, without the opt-out suffix', () => {
@@ -159,13 +159,13 @@ describe('modules/request', function () {
 
       built.requestManager.saveAndFireRequest('http://x.com?d=optin', false)
 
-      expect(built.mockDispatcher.sendWithLock.mock.calls[0][4]).toEqual(expect.objectContaining({ isOptIn: true, optInUser: 'guid-A' }))
+      expect(built.mockDispatcher.sendWithLock.mock.calls[0][0]).toEqual(expect.objectContaining({ isOptIn: true, optInUser: 'guid-A' }))
     })
 
     test('should record the live login\'s event key as the owner of the login gate', () => {
       requestManager.saveAndFireRequest('http://x.com?d=login', false, true)
 
-      expect(mockInstanceManager.oulEventKey).toBe(mockDispatcher.sendWithLock.mock.calls[0][4].eventKey)
+      expect(mockInstanceManager.oulEventKey).toBe(mockDispatcher.sendWithLock.mock.calls[0][0].eventKey)
     })
 
     test('should mark the send as unbacked when the backup write fails', () => {
@@ -173,7 +173,7 @@ describe('modules/request', function () {
 
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      expect(mockDispatcher.sendWithLock.mock.calls[0][4]).toEqual(expect.objectContaining({ isLiveSend: true, unbacked: true }))
+      expect(mockDispatcher.sendWithLock.mock.calls[0][0]).toEqual(expect.objectContaining({ isLiveSend: true, unbacked: true }))
     })
 
     test('should not mark the send as unbacked when the backup write succeeds', () => {
@@ -181,13 +181,13 @@ describe('modules/request', function () {
 
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      expect(mockDispatcher.sendWithLock.mock.calls[0][4]).toEqual(expect.objectContaining({ isLiveSend: true, unbacked: false }))
+      expect(mockDispatcher.sendWithLock.mock.calls[0][0]).toEqual(expect.objectContaining({ isLiveSend: true, unbacked: false }))
     })
 
     test('should pass the request own number as ownReqN', () => {
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      const opts = mockDispatcher.sendWithLock.mock.calls[0][4]
+      const opts = mockDispatcher.sendWithLock.mock.calls[0][0]
       expect(opts.ownReqN).toEqual(expect.any(Number))
       expect(opts.ownReqN).toBe(opts.rn)
     })
@@ -256,6 +256,28 @@ describe('modules/request', function () {
       expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
     })
 
+    test('should replay only the login while a login is in progress, and the rest once it is done', () => {
+      mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => key === 'WZRK_L' ? {
+        1: { q: 'login', ts: freshTs(), eid: 'eid-login', oul: true },
+        2: { q: 'event', ts: freshTs(), eid: 'eid-event' }
+      } : null)
+      const sentUrls = () => mockDispatcher.sendWithLock.mock.calls.map(([request]) => request.url)
+      mockInstanceManager.isOULInProgress = true
+
+      requestManager.processBackupEvents()
+
+      expect(sentUrls()).toEqual(['login'])
+      expect(requestManager.processedBackup).toBe(false)
+
+      // The login response clears the flag and processes the backup again
+      mockInstanceManager.isOULInProgress = false
+      mockDispatcher.sendWithLock.mockClear()
+      requestManager.processBackupEvents()
+
+      expect(sentUrls()).toContain('event')
+      expect(requestManager.processedBackup).toBe(true)
+    })
+
     test('should skip processing when backup events are already processed', () => {
       mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({ 1: { q: 'foo=bar', ts: freshTs() } })
       requestManager.processedBackup = true
@@ -271,7 +293,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false, isReplay: true })
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith({ url: 'foo=bar', eventKey: expect.any(String), rn: '1', isOptIn: false, isReplay: true })
       expect(requestManager.processingBackup).toBe(false)
     })
 
@@ -282,7 +304,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('foo=bar&s=sess123', false, undefined, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false, isReplay: true })
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith({ url: 'foo=bar&s=sess123', eventKey: expect.any(String), rn: '1', isOptIn: false, isReplay: true })
       expect(backupMap[1].q).toBe('foo=bar')
     })
 
@@ -307,7 +329,7 @@ describe('modules/request', function () {
       requestManager.processBackupEvents(true)
 
       expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('oul=1', false, true, undefined, { eventKey: expect.any(String), rn: '1', isOptIn: false, isReplay: true })
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith({ url: 'oul=1', sendOULFlag: true, eventKey: expect.any(String), rn: '1', isOptIn: false, isReplay: true })
     })
 
     test('should do nothing when there is no backup data', () => {
@@ -328,8 +350,8 @@ describe('modules/request', function () {
       tabA.requestManager.processBackupEvents()
       tabB.requestManager.processBackupEvents()
 
-      const keyA = tabA.mockDispatcher.sendWithLock.mock.calls[0][4].eventKey
-      const keyB = tabB.mockDispatcher.sendWithLock.mock.calls[0][4].eventKey
+      const keyA = tabA.mockDispatcher.sendWithLock.mock.calls[0][0].eventKey
+      const keyB = tabB.mockDispatcher.sendWithLock.mock.calls[0][0].eventKey
       expect(keyA).toBe('legacy-3-1700000000')
       expect(keyB).toBe(keyA)
     })
@@ -342,7 +364,7 @@ describe('modules/request', function () {
 
       requestManager.processBackupEvents()
 
-      const keys = mockDispatcher.sendWithLock.mock.calls.map(c => c[4].eventKey)
+      const keys = mockDispatcher.sendWithLock.mock.calls.map(c => c[0].eventKey)
       expect(keys).toEqual(['legacy-3-1700000000', 'legacy-4-1700000000'])
     })
 
@@ -352,7 +374,7 @@ describe('modules/request', function () {
         const built = buildRequestManager({ gcookie: 'guid-B' + OPTOUT_COOKIE_ENDSWITH })
         built.mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({ 1: { q: 'optin=1', ts: freshTs(), ...entry } })
         built.requestManager.processBackupEvents()
-        return built.mockDispatcher.sendWithLock.mock.calls[0][4]
+        return built.mockDispatcher.sendWithLock.mock.calls[0][0]
       }
 
       test('should pass the opt-in and who opted in to the dispatcher', () => {
@@ -387,7 +409,7 @@ describe('modules/request', function () {
       requestManager.processBackupEvents()
 
       expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('fresh=1', false, undefined, undefined, { eventKey: expect.any(String), rn: '2', isOptIn: false, isReplay: true })
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith({ url: 'fresh=1', eventKey: expect.any(String), rn: '2', isOptIn: false, isReplay: true })
       expect(mockInstanceManager.storage.saveToLSorCookie).toHaveBeenCalledWith(
         'WZRK_L',
         expect.not.objectContaining({ 1: expect.anything() })
@@ -397,7 +419,7 @@ describe('modules/request', function () {
 
   describe('backup reads skip the in-memory cache', () => {
     // Another tab may have changed WZRK_L since this tab cached it
-    const cachedOrFresh = (cached, fresh) => (key, skipCache) => key === 'WZRK_L' ? (skipCache ? fresh : cached) : null
+    const cachedOrFresh = (cached, fresh) => (key, { skipCache } = {}) => key === 'WZRK_L' ? (skipCache ? fresh : cached) : null
 
     test('processBackupEvents replays only what is in storage now, not the cached map', () => {
       const now = Math.floor(Date.now() / 1000)
@@ -408,7 +430,7 @@ describe('modules/request', function () {
       requestManager.processBackupEvents()
 
       expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
-      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith('still-pending', false, undefined, undefined, expect.objectContaining({ rn: '2' }))
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledWith(expect.objectContaining({ url: 'still-pending', rn: '2' }))
     })
 
     test('processBackupEvents does not write removed entries back when pruning', () => {
@@ -431,7 +453,7 @@ describe('modules/request', function () {
 
       requestManager.saveAndFireRequest('http://x.com?d=abc', false, false, 'evt')
 
-      const reqN = mockInstanceManager.storage.backupEvent.mock.calls[0][1]
+      const reqN = mockInstanceManager.storage.backupEvent.mock.calls[0][0].reqNo
       expect(reqN).toBeGreaterThan(1000)
     })
   })
@@ -467,7 +489,7 @@ describe('modules/request', function () {
     // This tab's id, read from the event key it gives a new request
     const ownTabId = (built) => {
       built.requestManager.saveAndFireRequest('http://x.com?d=abc', true, false, 'evt')
-      return built.mockInstanceManager.storage.backupEvent.mock.calls[0][3].split('-')[1]
+      return built.mockInstanceManager.storage.backupEvent.mock.calls[0][0].eventKey.split('-')[1]
     }
 
     const withLoginBackup = (built, eid) => {
@@ -520,7 +542,7 @@ describe('modules/request', function () {
       built.requestManager.processBackupEvents()
       await flush()
 
-      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledWith('login', false, true, undefined, expect.objectContaining({ eventKey: '123-othertab-0', rn: '7' }))
+      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledWith(expect.objectContaining({ url: 'login', sendOULFlag: true, eventKey: '123-othertab-0', rn: '7' }))
     })
 
     test('replays everything when the open tabs cannot be listed', async () => {
@@ -563,7 +585,7 @@ describe('modules/request', function () {
       built.requestManager.processBackupEvents()
 
       expect(navigator.locks.query).not.toHaveBeenCalled()
-      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledWith('login', false, false, undefined, expect.objectContaining({ rn: '7' }))
+      expect(built.mockDispatcher.sendWithLock).toHaveBeenCalledWith(expect.objectContaining({ url: 'login', sendOULFlag: false, rn: '7' }))
     })
 
     test('reads the login marker from the entry, not this tab\'s cached OUL_REQUESTS', async () => {

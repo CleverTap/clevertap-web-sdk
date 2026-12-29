@@ -283,9 +283,9 @@ export default class InstanceStorageManager {
   }
 
   // skipCache reads storage even when cached, e.g. when another tab may have written it.
-  // storageOnly also ignores a value this tab couldn't save and leaves the cache as it is: for checks
+  // storageOnly also skips the cache, ignores a value this tab couldn't save and leaves the cache as it is: for checks
   // against what other tabs can see, which never saw that value.
-  readFromLSorCookie (property, skipCache = false, storageOnly = false) {
+  readFromLSorCookie (property, { skipCache = false, storageOnly = false } = {}) {
     let data
     if (!this._hasAccount()) {
       return undefined
@@ -471,10 +471,16 @@ export default class InstanceStorageManager {
   // ---------------------------------------------------------------
 
   /**
-   * @param {string} [optInUser] - for an opt-in request, the user who opted in (see getOptInUser)
-   * @param {boolean} [isOUL] - a login request; stored on the entry so every tab reads it with the entry
+   * @param {object} event - the first argument, unpacked into the fields below
+   * @param {string} event.data - the request URL
+   * @param {number} event.reqNo
+   * @param {string} [event.eventKey]
+   * @param {boolean} [event.isOptIn]
+   * @param {string} [event.optInUser] - for an opt-in request, the user who opted in (see getOptInUser)
+   * @param {boolean} [event.isOUL] - a login request; stored on the entry so every tab reads it with the entry
+   * @param {object} logger
    */
-  backupEvent (data, reqNo, logger, eventKey, isOptIn = false, optInUser, isOUL = false) {
+  backupEvent ({ data, reqNo, eventKey, isOptIn = false, optInUser, isOUL = false }, logger) {
     const backupArr = this._readBackupMapForWrite() || {}
     const entry = { q: data, ts: getNow(), eid: eventKey }
     if (isOUL) {
@@ -507,9 +513,9 @@ export default class InstanceStorageManager {
   // events. A slot another tab has since filled keeps that tab's event.
   _readBackupMapForWrite () {
     if (!this._unsavedKeys[LCOOKIE_NAME]) {
-      return this.readFromLSorCookie(LCOOKIE_NAME, true)
+      return this.readFromLSorCookie(LCOOKIE_NAME, { skipCache: true })
     }
-    const stored = this.readFromLSorCookie(LCOOKIE_NAME, true, true)
+    const stored = this.readFromLSorCookie(LCOOKIE_NAME, { storageOnly: true })
     const backupMap = stored && typeof stored === 'object' ? { ...stored } : {}
     const cached = this.globalCache[LCOOKIE_NAME] || {}
     Object.keys(cached).forEach((rn) => {

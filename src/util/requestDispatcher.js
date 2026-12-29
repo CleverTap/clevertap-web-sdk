@@ -176,21 +176,37 @@ export default class RequestDispatcher {
   }
 
   /**
-   * @param {object} lockOpts - { eventKey, rn, ownReqN, isOptIn, optInUser, isLiveSend, isReplay, unbacked, retryAttempt, tries, identity }
-   * identity: { gcookie, arp } recorded when a live send or replay is dispatched; used if the user switches before it is sent
-   * @param {boolean} waitForLock - true: queue until the lock is free; false: only take it if it is free now
+   * Sends one event, making sure only one tab sends it at a time.
+   * @param {object} request
+   * @param {string} request.url
+   * @param {boolean} [request.skipARP]
+   * @param {boolean} [request.sendOULFlag] - a login request
+   * @param {string} [request.evtName]
+   * @param {string} request.eventKey - names the event's lock and identifies its backup entry
+   * @param {number|string} request.rn - the backup slot the event is stored under
+   * @param {number} [request.ownReqN] - this tab's request number for a live send
+   * @param {boolean} [request.isOptIn]
+   * @param {string} [request.optInUser] - for an opt-in, the user who opted in (see getOptInUser)
+   * @param {boolean} [request.isLiveSend] - first send of a new event
+   * @param {boolean} [request.isReplay] - sent from the backup
+   * @param {boolean} [request.unbacked] - the backup write failed, so there is no entry to check
+   * @param {number} [request.retryAttempt] - sets the delay before the next retry after a network failure
+   * @param {number} [request.tries] - attempts so far while waiting for a gcookie
+   * @param {object} [request.identity] - { gcookie, arp } recorded when a live send or replay is dispatched;
+   *   used if the user switches before it is sent
+   * @param {boolean} [request.waitForLock] - true: queue until the lock is free; false: only take it if it is free now
    */
-  sendWithLock (url, skipARP, sendOULFlag, evtName, lockOpts = {}, waitForLock = false) {
-    const { eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, unbacked = false, tries = 1 } = lockOpts
+  sendWithLock (request) {
+    const { url, skipARP, sendOULFlag, eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, isReplay = false, unbacked = false, tries = 1, waitForLock = false } = request
     // Retries carry the identity already recorded, so record only on the first dispatch
-    if ((isLiveSend || lockOpts.isReplay) && !lockOpts.identity) {
-      lockOpts = { ...lockOpts, identity: this.#recordIdentity(skipARP, sendOULFlag) }
+    if ((isLiveSend || isReplay) && !request.identity) {
+      request = { ...request, identity: this.#recordIdentity(skipARP, sendOULFlag) }
     }
     const lockName = 'CT_EV_' + this.account.id + '_' + eventKey
-    const sendWithoutLock = () => this.#fireRequest(url, tries, skipARP, sendOULFlag, evtName, lockOpts)
+    const send = () => this.#fireRequest({ ...request, tries })
 
     if (typeof navigator === 'undefined' || !navigator.locks) {
-      sendWithoutLock()
+      send()
       return
     }
 
@@ -220,12 +236,12 @@ export default class RequestDispatcher {
         await new Promise((resolve) => setTimeout(resolve, LOCK_HANDOVER_DELAY_MS))
       }
       // The app may have gone offline since the pass picked this up: leave it in the backup for the next pass
-      if (lockOpts.isReplay && this.instanceManager.state.offline) {
+      if (isReplay && this.instanceManager.state.offline) {
         this.logger.debug('Offline, leaving replay in backup: ' + eventKey)
         return
       }
       const inFlightKey = this.#sentEventKeys[rn]
-      if (lockOpts.isReplay && inFlightKey && inFlightKey !== eventKey) {
+      if (isReplay && inFlightKey && inFlightKey !== eventKey) {
         this.logger.debug('Another event is in flight under rn ' + rn + ', leaving replay in backup: ' + eventKey)
         return
       }
@@ -233,7 +249,7 @@ export default class RequestDispatcher {
         // Another tab is sending this event. Queue for the lock: the browser grants it as soon as that tab
         // finishes or closes, and the backup check below then sends the event only if it wasn't delivered.
         this.logger.debug('Lock not available, waiting for it: ' + eventKey)
-        this.sendWithLock(url, skipARP, sendOULFlag, evtName, { ...lockOpts, isLiveSend: false }, true)
+        this.#resend(request, { waitForLock: true })
         return
       }
 
@@ -241,7 +257,7 @@ export default class RequestDispatcher {
         // An event this tab couldn't save exists only in its own map, so check that. Anything else is
         // checked in storage, where an ack from another tab shows up even if this tab's map is pinned.
         const storageOnly = !this.instanceManager.storage.isUnsavedEvent(eventKey)
-        const backupMap = this.instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true, storageOnly)
+        const backupMap = this.instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, { skipCache: true, storageOnly })
         const entry = backupMap ? backupMap[rn] : undefined
         if (typeof entry === 'undefined') {
           this.logger.debug('Backup entry gone after lock acquire, skipping: ' + rn)
@@ -256,16 +272,26 @@ export default class RequestDispatcher {
         }
       }
 
-      await this.#fireRequest(url, tries, skipARP, sendOULFlag, evtName, lockOpts)
+      await send()
     }).catch((e) => {
       if (!callbackRan) {
         // Locks unusable here (e.g. opaque origin): send without dedupe rather than lose the event
         this.logger.debug('Lock request failed, sending without lock: ' + eventKey, e)
-        sendWithoutLock()
+        send()
       } else {
         this.logger.error('Error while sending locked request: ' + eventKey, e)
       }
     })
+  }
+
+  // Every later attempt at a request goes through here. It is no longer a live send, and first tries the
+  // lock without waiting; overrides says what else changes for this attempt.
+  #resend (request, overrides) {
+    this.sendWithLock({ ...request, isLiveSend: false, waitForLock: false, ...overrides })
+  }
+
+  #scheduleResend (request) {
+    this.#scheduleRetry(request.url, request.retryAttempt, (retryAttempt) => this.#resend(request, { retryAttempt }))
   }
 
   // blockRequest: with no gcookie yet, hold other requests until this one returns one
@@ -327,13 +353,15 @@ export default class RequestDispatcher {
   }
 
   // ANCHOR - Requests get fired from here
-  #fireRequest (url, tries, skipARP, sendOULFlag, evtName, lockOpts = {}) {
-    const { eventKey, isOptIn = false, optInUser, retryAttempt = 0, ownReqN } = lockOpts
+  // request: see sendWithLock. Requests sent without a lock have no eventKey.
+  #fireRequest (request) {
+    const { skipARP, sendOULFlag, evtName, eventKey, rn: backupRn, isOptIn = false, optInUser, ownReqN, tries } = request
+    let url = request.url
     // The recorded identity is used only when the app has switched to another user since the request
     // was made. For the same user the current gcookie and ARP are used, as on master, so a later
     // opt-out (A -> A:OO) still drops it and retries don't send stale ARP. Recorded without a gcookie
     // means this browser had no identity yet: use the one the first response sets.
-    const recorded = lockOpts.identity
+    const recorded = request.identity
     const identity = recorded && isValueValid(recorded.gcookie) &&
       getOptInUser(recorded.gcookie) !== getOptInUser(this.device.gcookie)
       ? recorded
@@ -363,7 +391,7 @@ export default class RequestDispatcher {
     }
 
     // Mute and opt-out are already checked above, so set the flags directly
-    this.#setInFlightFlags(sendOULFlag, lockOpts.rn, eventKey)
+    this.#setInFlightFlags(sendOULFlag, backupRn, eventKey)
     /**
      * if the gcookie is null
      * and the request is not the first request
@@ -378,9 +406,9 @@ export default class RequestDispatcher {
           this.logger.debug(`retrying fire request for url: ${url}, tries: ${this.networkRetryCount}`)
           if (eventKey) {
             // Same as the unkeyed path: the follow-up drops evtName and skips the gcookie wait
-            this.sendWithLock(originalUrl, skipARP, sendOULFlag, undefined, { ...lockOpts, isLiveSend: false, tries: MAX_TRIES })
+            this.#resend(request, { evtName: undefined, tries: MAX_TRIES })
           } else {
-            this.#fireRequest(url, undefined, skipARP, sendOULFlag)
+            this.#fireRequest({ url, skipARP, sendOULFlag })
           }
         }, this.getDelayFrequency())
         return Promise.resolve()
@@ -396,9 +424,9 @@ export default class RequestDispatcher {
         setTimeout(() => {
           this.logger.debug(`retrying fire request for url: ${url}, tries: ${tries}`)
           if (eventKey) {
-            this.sendWithLock(originalUrl, skipARP, sendOULFlag, evtName, { ...lockOpts, isLiveSend: false, tries: tries + 1 })
+            this.#resend(request, { tries: tries + 1 })
           } else {
-            this.#fireRequest(url, tries + 1, skipARP, sendOULFlag)
+            this.#fireRequest({ url, skipARP, sendOULFlag, tries: tries + 1 })
           }
         }, 50)
         return Promise.resolve()
@@ -457,7 +485,7 @@ export default class RequestDispatcher {
             s.onload = () => resolve()
             s.onerror = () => {
               if (eventKey) {
-                this.#scheduleRetry(requestConfig.url, retryAttempt, (nextAttempt) => this.sendWithLock(originalUrl, skipARP, sendOULFlag, evtName, { ...lockOpts, isLiveSend: false, retryAttempt: nextAttempt }))
+                this.#scheduleResend(request)
               } else {
                 this.#scheduleRetryViaJSONP(requestConfig.url)
               }
@@ -467,8 +495,7 @@ export default class RequestDispatcher {
             this.logger.debug('req snt -> url: ' + requestConfig.url)
           })
         } else {
-          const lockCtx = eventKey ? { url: originalUrl, skipARP, sendOULFlag, evtName, lockOpts: { ...lockOpts, retryAttempt } } : undefined
-          return this.handleFetchResponse(requestConfig.url, requestConfig.originalUrl, 0, lockCtx)
+          return this.handleFetchResponse(requestConfig.url, requestConfig.originalUrl, 0, eventKey ? request : undefined)
         }
       })
       .catch((error) => {
@@ -483,7 +510,7 @@ export default class RequestDispatcher {
    * @param {boolean} sendOULFlag
    */
   fireRequest (url, skipARP, sendOULFlag, evtName) {
-    this.#fireRequest(url, 1, skipARP, sendOULFlag, evtName)
+    this.#fireRequest({ url, skipARP, sendOULFlag, evtName, tries: 1 })
   }
 
   // gcookie: the one this attempt is sent with
@@ -562,7 +589,8 @@ export default class RequestDispatcher {
     return copy
   }
 
-  handleFetchResponse (encryptedUrl, originalUrl, retryCount = 0, lockCtx = undefined) {
+  // lockedRequest: the request, when it was sent under its event lock; its retries go back through the lock
+  handleFetchResponse (encryptedUrl, originalUrl, retryCount = 0, lockedRequest = undefined) {
     const fetchOptions = {
       method: 'GET',
       headers: {
@@ -596,8 +624,8 @@ export default class RequestDispatcher {
             if (originalUrl && originalUrl !== encryptedUrl) {
               this.logger.debug('Retrying request via JSONP without encryption')
               // Returned so a held lock stays held until the fallback script finishes
-              const onError = lockCtx
-                ? () => this.#scheduleRetry(originalUrl, lockCtx.lockOpts.retryAttempt, (nextAttempt) => this.sendWithLock(lockCtx.url, lockCtx.skipARP, lockCtx.sendOULFlag, lockCtx.evtName, { ...lockCtx.lockOpts, isLiveSend: false, retryAttempt: nextAttempt }))
+              const onError = lockedRequest
+                ? () => this.#scheduleResend(lockedRequest)
                 : undefined
               return this.#retryViaJSONP(originalUrl, 0, onError).then(() => null) // null signals it was handled via JSONP
             }
@@ -610,7 +638,7 @@ export default class RequestDispatcher {
             if (retryCount < 3) {
               this.logger.debug(`Retrying request due to 420 error, attempt ${retryCount + 1} of 3`)
               // Retry the same encrypted request
-              return this.handleFetchResponse(encryptedUrl, originalUrl, retryCount + 1, lockCtx)
+              return this.handleFetchResponse(encryptedUrl, originalUrl, retryCount + 1, lockedRequest)
             } else {
               this.logger.error('Failed to decrypt payload after 3 retries')
               throw new Error('Failed to decrypt payload')
@@ -693,8 +721,8 @@ export default class RequestDispatcher {
             return
           } else if (error.message.includes('Network response was not ok')) {
             this.logger.error('Network response was not ok', error)
-            if (lockCtx) {
-              this.#scheduleRetry(encryptedUrl, lockCtx.lockOpts.retryAttempt, (nextAttempt) => this.sendWithLock(lockCtx.url, lockCtx.skipARP, lockCtx.sendOULFlag, lockCtx.evtName, { ...lockCtx.lockOpts, isLiveSend: false, retryAttempt: nextAttempt }))
+            if (lockedRequest) {
+              this.#scheduleResend(lockedRequest)
             } else {
               this.#scheduleRetryViaFetch(encryptedUrl, originalUrl, retryCount)
             }

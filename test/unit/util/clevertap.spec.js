@@ -952,7 +952,7 @@ describe('util/clevertap', function () {
 
     test('skips when another tab has stored a different user since this tab cached the ARP', () => {
       mockStorage._isLocalStorageSupported.mockReturnValue(true)
-      mockStorage.readFromLSorCookie.mockImplementation((property, skipCache) => (skipCache
+      mockStorage.readFromLSorCookie.mockImplementation((property, { skipCache } = {}) => (skipCache
         ? { i_n: OTHER_ID, j_n: ARP_ENCODED_ZERO_ID }
         : { i_n: ID_19275, j_n: ARP_ENCODED_ZERO_ID }))
 
