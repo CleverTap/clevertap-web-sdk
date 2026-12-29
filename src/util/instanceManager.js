@@ -61,6 +61,8 @@ export default class InstanceManager {
     // Replaces window.isOULInProgress and window.oulReqN
     this.isOULInProgress = false
     this.oulReqN = 0
+    // Event key of the login that holds isOULInProgress: rn alone repeats across tabs
+    this.oulEventKey = null
 
     // Replaces RequestDispatcher static settings
     this.enableFetchApi = false

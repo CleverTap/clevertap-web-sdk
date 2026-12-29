@@ -1,4 +1,5 @@
 import {
+  OPTOUT_COOKIE_ENDSWITH,
   unsupportedKeyCharRegex,
   unsupportedValueCharRegex
 } from './constants'
@@ -125,4 +126,12 @@ export const safeJSONParse = (jsonString, defaultValue = null) => {
     // JSON.parse failed (malformed JSON) - return safe default
     return defaultValue
   }
+}
+
+// The user behind a gcookie, the same before and after opting out (opting out appends ':OO')
+export const getOptInUser = (gcookie) => {
+  if (!isValueValid(gcookie) || typeof gcookie !== 'string') {
+    return undefined
+  }
+  return gcookie.slice(-3) === OPTOUT_COOKIE_ENDSWITH ? gcookie.slice(0, -3) : gcookie
 }
