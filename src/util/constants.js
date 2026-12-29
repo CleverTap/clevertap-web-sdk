@@ -75,6 +75,13 @@ export const NEW_SOFT_PROMPT_SELCTOR_ID = 'pnWrapper'
 export const POPUP_LOADING = 'WZRK_POPUP_LOADING'
 export const CUSTOM_HTML_PREVIEW = 'ctCustomHtmlPreview'
 export const WEB_POPUP_PREVIEW = 'ctWebPopupPreview'
+/**
+ * Query parameter on campaign preview URLs (`ctCustomHtmlPreview` / `ctWebPopupPreview`) with
+ * the opening dashboard's origin. The dashboard sends no cross-origin referrer, so this is where
+ * the preview's 'ready' message gets its target origin. Query, not fragment, so a customer hash
+ * route is left untouched.
+ */
+export const OPENER_ORIGIN_PARAM = 'ctOrigin'
 export const QUALIFIED_CAMPAIGNS = 'WZRK_QC'
 export const QUALIFIED_CAMPAIGNS_DEBUG = 'WZRK_QC_DEBUG'
 export const CUSTOM_CT_ID_PREFIX = '_w_'
