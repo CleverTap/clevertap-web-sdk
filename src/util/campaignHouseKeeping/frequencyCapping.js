@@ -6,10 +6,11 @@
 
 import { addDeliveryPreferenceDetails } from '../clevertap.js'
 import { getCampaignObject, saveCampaignObject } from '../campaignStorage.js'
-import { CAMP_COOKIE_NAME, DISPLAY, GLOBAL } from '../constants.js'
+import { CAMP_COOKIE_NAME, CAMPAIGN_TYPES, DISPLAY, GLOBAL } from '../constants.js'
 import { getToday } from '../datetime.js'
 import { deliveryPreferenceUtils } from '../campaignRender/utilities.js'
 import { CampaignContext } from './campaignContext.js'
+import { addPendingCampaign, takePendingCampaign, updatePendingCampaign } from './pendingTriggers.js'
 
 let _trRef = null
 
@@ -294,14 +295,32 @@ export const doCampHouseKeeping = (targetingMsgJson, logger) => {
       const delay = displayObj.delay
       // Resets delay to prevent re-triggering
       displayObj.delay = 0
-      setTimeout(_trRef, delay * 1000, CampaignContext.msg, {
+      const trDeps = {
         device: CampaignContext.device,
         session: CampaignContext.session,
         request: CampaignContext.request,
         logger: logger,
         instanceManager: CampaignContext.instanceManager,
         instance: CampaignContext.instance
-      })
+      }
+      const { state } = CampaignContext.instanceManager
+      const isWebPopup = [
+        CAMPAIGN_TYPES.FOOTER_NOTIFICATION,
+        CAMPAIGN_TYPES.FOOTER_NOTIFICATION_2,
+        CAMPAIGN_TYPES.EXIT_INTENT
+      ].includes(displayObj.wtarget_type)
+      if (!isWebPopup) {
+        setTimeout(_trRef, delay * 1000, CampaignContext.msg, trDeps)
+      } else if (!updatePendingCampaign(state, targetingMsgJson)) {
+        addPendingCampaign(state, targetingMsgJson)
+        setTimeout(() => {
+          // Only this campaign is processed again, the rest of the response already was
+          const campaign = takePendingCampaign(state, campaignId)
+          if (!campaign) return
+          campaign[DISPLAY].delay = 0
+          _trRef({ inapp_notifs: [campaign] }, trDeps)
+        }, delay * 1000)
+      }
       // Delays execution, skips immediate rendering
       return false
     }
