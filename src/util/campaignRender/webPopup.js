@@ -1,6 +1,6 @@
 import { invokeExternalJs } from './utilities'
 import { closeIframe } from '../clevertap'
-import { ACTION_TYPES, WEB_POPUP_PREVIEW, WEB_POPUP_PIP_HOST_ID } from '../constants'
+import { ACTION_TYPES, WEB_POPUP_PREVIEW, WEB_POPUP_PIP_HOST_ID, CAMPAIGN_ID_ATTRIBUTE } from '../constants'
 import { isAllowedMessageOrigin, postMessageToOpener } from '../../modules/visualBuilder/dashboardOrigins'
 import { Logger } from '../../modules/logger'
 import { CampaignContext } from '../campaignHouseKeeping/campaignContext'
@@ -60,6 +60,7 @@ export const renderAdvancedBuilder = (targetingMsgJson, _session, _logger, isPre
 
   // Create DOM elements
   const msgDiv = createWrapperDiv(divId)
+  msgDiv.setAttribute(CAMPAIGN_ID_ATTRIBUTE, campaignId)
   const iframe = createIframe(targetingMsgJson, _logger)
 
   if (!iframe) {
