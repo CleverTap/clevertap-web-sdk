@@ -197,13 +197,13 @@ export default class RequestDispatcher {
    * @param {boolean} [request.waitForLock] - true: queue until the lock is free; false: only take it if it is free now
    */
   sendWithLock (request) {
-    const { url, skipARP, sendOULFlag, eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, isReplay = false, unbacked = false, tries = 1, waitForLock = false } = request
+    const { url, skipARP, sendOULFlag, evtName, eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, isReplay = false, unbacked = false, tries = 1, waitForLock = false } = request
     // Retries carry the identity already recorded, so record only on the first dispatch
     if ((isLiveSend || isReplay) && !request.identity) {
       request = { ...request, identity: this.#recordIdentity(skipARP, sendOULFlag) }
     }
     const lockName = 'CT_EV_' + this.account.id + '_' + eventKey
-    const send = () => this.#fireRequest({ ...request, tries })
+    const send = () => this.#fireRequest(url, tries, skipARP, sendOULFlag, evtName, request)
 
     if (typeof navigator === 'undefined' || !navigator.locks) {
       send()
@@ -353,10 +353,9 @@ export default class RequestDispatcher {
   }
 
   // ANCHOR - Requests get fired from here
-  // request: see sendWithLock. Requests sent without a lock have no eventKey.
-  #fireRequest (request) {
-    const { skipARP, sendOULFlag, evtName, eventKey, rn: backupRn, isOptIn = false, optInUser, ownReqN, tries } = request
-    let url = request.url
+  // request: the sendWithLock request; empty for requests sent without a lock
+  #fireRequest (url, tries, skipARP, sendOULFlag, evtName, request = {}) {
+    const { eventKey, isOptIn = false, optInUser, ownReqN } = request
     // The recorded identity is used only when the app has switched to another user since the request
     // was made. For the same user the current gcookie and ARP are used, as on master, so a later
     // opt-out (A -> A:OO) still drops it and retries don't send stale ARP. Recorded without a gcookie
@@ -391,7 +390,7 @@ export default class RequestDispatcher {
     }
 
     // Mute and opt-out are already checked above, so set the flags directly
-    this.#setInFlightFlags(sendOULFlag, backupRn, eventKey)
+    this.#setInFlightFlags(sendOULFlag, request.rn, eventKey)
     /**
      * if the gcookie is null
      * and the request is not the first request
@@ -408,7 +407,7 @@ export default class RequestDispatcher {
             // Same as the unkeyed path: the follow-up drops evtName and skips the gcookie wait
             this.#resend(request, { evtName: undefined, tries: MAX_TRIES })
           } else {
-            this.#fireRequest({ url, skipARP, sendOULFlag })
+            this.#fireRequest(url, undefined, skipARP, sendOULFlag)
           }
         }, this.getDelayFrequency())
         return Promise.resolve()
@@ -426,7 +425,7 @@ export default class RequestDispatcher {
           if (eventKey) {
             this.#resend(request, { tries: tries + 1 })
           } else {
-            this.#fireRequest({ url, skipARP, sendOULFlag, tries: tries + 1 })
+            this.#fireRequest(url, tries + 1, skipARP, sendOULFlag)
           }
         }, 50)
         return Promise.resolve()
@@ -510,7 +509,7 @@ export default class RequestDispatcher {
    * @param {boolean} sendOULFlag
    */
   fireRequest (url, skipARP, sendOULFlag, evtName) {
-    this.#fireRequest({ url, skipARP, sendOULFlag, evtName, tries: 1 })
+    this.#fireRequest(url, 1, skipARP, sendOULFlag, evtName)
   }
 
   // gcookie: the one this attempt is sent with
