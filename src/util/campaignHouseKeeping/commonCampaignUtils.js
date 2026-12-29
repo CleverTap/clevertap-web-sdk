@@ -13,7 +13,8 @@ import {
   CAMPAIGN_TYPES,
   WEB_POPUP_TEMPLATES,
   WEB_POPUP_PIP_HOST_ID,
-  ENABLE_TV_CONTROLS
+  ENABLE_TV_CONTROLS,
+  CAMPAIGN_ID_ATTRIBUTE
 } from '../constants.js'
 
 import { getNow } from '../datetime.js'
@@ -50,6 +51,12 @@ import {
 } from '../campaignRender/utilities.js'
 import { CampaignContext } from './campaignContext.js'
 import {
+  addPendingCampaign,
+  getCampaignId,
+  takePendingCampaign,
+  updatePendingCampaign
+} from './pendingTriggers.js'
+import {
   incrCount,
   checkSessionCapping,
   checkDailyCapping,
@@ -69,17 +76,42 @@ export const commonCampaignUtils = {
   /**
    * Creates a reusable mouse leave handler for exit intent campaigns
    * @param {Object} targetingMsgJson - Campaign configuration
-   * @param {Object} exitintentObj - Exit intent object
    * @returns {Function} - Mouse leave event handler
    */
-  createExitIntentMouseLeaveHandler (targetingMsgJson, exitintentObj) {
+  createExitIntentMouseLeaveHandler (targetingMsgJson) {
+    const instanceState = CampaignContext.instanceManager.state
+    const campaignId = getCampaignId(targetingMsgJson)
     const handleMouseLeave = (event) => {
-      const wasRendered = this.showExitIntent(event, targetingMsgJson, null, exitintentObj)
-      if (wasRendered) {
+      const isDone = this.showPendingExitIntent(event, instanceState, campaignId)
+      if (isDone) {
         window.document.removeEventListener('mouseleave', handleMouseLeave)
       }
     }
     return handleMouseLeave
+  },
+
+  /**
+   * Shows the latest copy of an exit intent campaign that is waiting
+   * @returns {boolean} false when the campaign has to keep waiting
+   */
+  showPendingExitIntent (event, instanceState, campaignId) {
+    // Taken before rendering, as rendering can make the campaign wait again for its display delay
+    const campaign = takePendingCampaign(instanceState, campaignId)
+    if (!campaign || this.isCampaignShowing(campaign)) return true
+    const wasRendered = this.showExitIntent(event, campaign)
+    if (!wasRendered) {
+      addPendingCampaign(instanceState, campaign)
+    }
+    return !!wasRendered
+  },
+
+  /**
+   * A copy of a campaign that is on the screen must not render: it would raise another
+   * Notification Viewed and use up the campaign limits. Previews are replaced with every change.
+   */
+  isCampaignShowing (targetingMsgJson) {
+    if (targetingMsgJson.display.preview) return false
+    return document.querySelector(`[${CAMPAIGN_ID_ATTRIBUTE}="${getCampaignId(targetingMsgJson)}"]`) != null
   },
 
   // Sets up click tracking and impression increment for a campaign
@@ -119,6 +151,7 @@ export const commonCampaignUtils = {
     }
     const msgDiv = document.createElement('div')
     msgDiv.id = divId
+    msgDiv.setAttribute(CAMPAIGN_ID_ATTRIBUTE, getCampaignId(targetingMsgJson))
     document.body.appendChild(msgDiv)
     // Registers custom element for image-only popup if not already defined
     if (customElements.get('ct-web-popup-imageonly') === undefined) {
@@ -148,6 +181,7 @@ export const commonCampaignUtils = {
     }
     const msgDiv = document.createElement('div')
     msgDiv.id = divId
+    msgDiv.setAttribute(CAMPAIGN_ID_ATTRIBUTE, getCampaignId(targetingMsgJson))
     document.body.appendChild(msgDiv)
     // Registers custom element for PIP if not already defined
     if (customElements.get('ct-web-popup-pip') === undefined) {
@@ -174,6 +208,9 @@ export const commonCampaignUtils = {
   createTemplate (targetingMsgJson, isExitIntent, wtq) {
     const campaignId = targetingMsgJson.wzrk_id.split('_')[0]
     const displayObj = targetingMsgJson.display
+
+    // Checked before the frequency limits, as those record the campaign as shown
+    if (this.isCampaignShowing(targetingMsgJson)) return
 
     // Handles specific layout types
     if (displayObj.layout === WEB_POPUP_TEMPLATES.INTERSTITIAL) {
@@ -238,6 +275,7 @@ export const commonCampaignUtils = {
     }
     const msgDiv = document.createElement('div')
     msgDiv.id = divId
+    msgDiv.setAttribute(CAMPAIGN_ID_ATTRIBUTE, campaignId)
     const viewHeight = window.innerHeight
     const viewWidth = window.innerWidth
     let legacy = false
@@ -574,7 +612,13 @@ export const commonCampaignUtils = {
       // Handles delivery triggers (inactivity, scroll, exit intent, delay)
       // When multiple triggers are set, whichever fires first renders the campaign
       // and all other triggers are cleaned up to prevent duplicate renders
-      if (displayObj.deliveryTrigger) {
+      const instanceState = CampaignContext.instanceManager.state
+      if (this.isCampaignShowing(targetingMsgJson)) {
+        CampaignContext.logger.debug('Campaign is already showing: ' + targetingMsgJson.wzrk_id)
+      } else if (displayObj.deliveryTrigger && updatePendingCampaign(instanceState, targetingMsgJson)) {
+        CampaignContext.logger.debug('Campaign is already waiting for its trigger: ' + targetingMsgJson.wzrk_id)
+      } else if (displayObj.deliveryTrigger) {
+        const campaignId = getCampaignId(targetingMsgJson)
         const triggerCleanups = []
         let delayTimeoutId = null
         let hasRendered = false
@@ -595,8 +639,11 @@ export const commonCampaignUtils = {
           if (hasRendered) return
           hasRendered = true
           cleanupAllTriggers()
-          this.renderFooterNotification(targetingMsgJson, exitintentObj)
+          const campaign = takePendingCampaign(instanceState, campaignId)
+          if (campaign) this.renderFooterNotification(campaign, exitintentObj)
         }
+
+        addPendingCampaign(instanceState, targetingMsgJson)
 
         if (displayObj.deliveryTrigger.inactive) {
           triggerCleanups.push(this.triggerByInactivity(targetingMsgJson, renderOnceAndCleanup))
@@ -608,8 +655,8 @@ export const commonCampaignUtils = {
           exitintentObj = targetingMsgJson
           const handleMouseLeave = (event) => {
             if (hasRendered) return
-            const wasRendered = this.showExitIntent(event, targetingMsgJson, null, exitintentObj)
-            if (wasRendered) {
+            const isDone = this.showPendingExitIntent(event, instanceState, campaignId)
+            if (isDone) {
               hasRendered = true
               cleanupAllTriggers()
             }
@@ -845,6 +892,7 @@ export const commonCampaignUtils = {
 
     const msgDiv = document.createElement('div')
     msgDiv.id = 'intentPreview'
+    msgDiv.setAttribute(CAMPAIGN_ID_ATTRIBUTE, campaignId)
 
     if (targetingMsgJson.display.proto == null) {
       legacy = true
@@ -1095,8 +1143,12 @@ export const commonCampaignUtils = {
         // if display['wtarget_type']==1 then exit intent
         exitintentObj = targetNotif
 
+        const instanceState = CampaignContext.instanceManager.state
+        if (this.isCampaignShowing(targetNotif) || updatePendingCampaign(instanceState, targetNotif)) continue
+        addPendingCampaign(instanceState, targetNotif)
+
         /* Show it only once per callback */
-        const handleMouseLeave = this.createExitIntentMouseLeaveHandler(targetNotif, exitintentObj)
+        const handleMouseLeave = this.createExitIntentMouseLeaveHandler(targetNotif)
 
         window.document.addEventListener('mouseleave', handleMouseLeave)
       } else if (
