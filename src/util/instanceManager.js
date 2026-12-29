@@ -16,6 +16,7 @@ export default class InstanceManager {
       broadDomain: null,
       webPushEnabled: null,
       campaignDivMap: {},
+      pendingCampaigns: {}, // campaigns waiting for their delivery trigger, by campaign id
       currentSessionId: null,
       wiz_counter: 0,
       notifApi: { notifEnabledFromApi: false },

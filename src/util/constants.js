@@ -121,6 +121,9 @@ export const WEB_NATIVE_DISPLAY_VISUAL_EDITOR_TYPES = {
   JSON: 'json'
 }
 
+/** Set on the container of a web popup, to know which campaign it shows. */
+export const CAMPAIGN_ID_ATTRIBUTE = 'ct-campaign-id'
+
 export const WEB_POPUP_TEMPLATES = {
   BOX: 0,
   INTERSTITIAL: 1,
