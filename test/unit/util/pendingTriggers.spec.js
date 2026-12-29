@@ -158,6 +158,27 @@ describe('copies of the same campaign', () => {
     expect(getCampaignObject(ct.storage).wfc[ID]).toHaveLength(1)
   })
 
+  test.each([true, false])('image only: a copy is skipped while the image loads, and shows if the image failed, dismissSpamControl %s', (dismissSpamControl) => {
+    window.ResizeObserver = class { observe () {} unobserve () {} }
+    window.clevertap = { renderNotificationViewed: ({ msgId }) => ct.views.push(msgId.split('_')[0]) }
+    ct.state.dismissSpamControl = dismissSpamControl
+    const imageOnly = () => popup(undefined, { layout: WEB_POPUP_TEMPLATES.IMAGE_ONLY, text: '<div id="container"><img id="imageOnlyPopup"></div>' })
+    ct.respond(imageOnly())
+    const image = shown()[0].firstChild.shadowRoot.getElementById('imageOnlyPopup')
+    ct.respond(imageOnly())
+    expect(ct.views).toEqual([ID])
+
+    image.dispatchEvent(new Event('error'))
+    expect(shown()).toHaveLength(0)
+    ct.respond(imageOnly())
+    expect(shown()).toHaveLength(1)
+    expect(ct.views).toEqual([ID, ID])
+
+    // A late error of the removed popup must not remove the new one
+    image.dispatchEvent(new Event('error'))
+    expect(shown()).toHaveLength(1)
+  })
+
   test('the campaign can show again after it was closed, when LC sends it again', () => {
     for (let i = 0; i < 2; i++) {
       ct.respond(popup(SCROLL))
