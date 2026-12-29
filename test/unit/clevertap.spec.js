@@ -602,6 +602,43 @@ describe('clevertap.js', function () {
     })
   })
 
+  describe('setOffline', () => {
+    const replayAfterOffline = () => {
+      const clevertap = new Clevertap()
+      clevertap.setOffline(true)
+      expect(mockRequestObject.processBackupEvents).not.toHaveBeenCalled()
+
+      mockRequestObject.processedBackup = true
+      let processedBackupAtReplay
+      mockRequestObject.processBackupEvents.mockImplementation(() => { processedBackupAtReplay = mockRequestObject.processedBackup })
+      clevertap.setOffline(false)
+
+      expect(mockRequestObject.processBackupEvents).toHaveBeenCalledTimes(1)
+      return processedBackupAtReplay
+    }
+
+    afterEach(() => { delete global.navigator.locks })
+
+    test('should replay queued events when coming back online, even if they were replayed before', () => {
+      Object.defineProperty(global.navigator, 'locks', { value: {}, configurable: true })
+      expect(replayAfterOffline()).toBe(false)
+    })
+
+    test('should not allow a second replay without Web Locks, as it could resend events in flight', () => {
+      expect(replayAfterOffline()).toBe(true)
+    })
+
+    test('should not replay when it was already online', () => {
+      const clevertap = new Clevertap()
+      mockRequestObject.processedBackup = true
+
+      clevertap.setOffline(false)
+
+      expect(mockRequestObject.processBackupEvents).not.toHaveBeenCalled()
+      expect(mockRequestObject.processedBackup).toBe(true)
+    })
+  })
+
   describe('logout', () => {
     test('should invoke logout without error', () => {
       this.clevertap = new Clevertap()

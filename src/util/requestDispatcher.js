@@ -1,5 +1,5 @@
 
-import { ARP_COOKIE, MAX_TRIES, USEIP_KEY, MAX_DELAY_FREQUENCY, PUSH_DELAY_MS, WZRK_FETCH, CT_EIT_FALLBACK, MUTE_EXPIRY_KEY, INITIAL_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS, OPTOUT_COOKIE_ENDSWITH, LCOOKIE_NAME } from './constants'
+import { ARP_COOKIE, MAX_TRIES, USEIP_KEY, MAX_DELAY_FREQUENCY, PUSH_DELAY_MS, WZRK_FETCH, CT_EIT_FALLBACK, MUTE_EXPIRY_KEY, INITIAL_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS, OPTOUT_COOKIE_ENDSWITH, OPTOUT_KEY, LCOOKIE_NAME, LOCK_HANDOVER_DELAY_MS } from './constants'
 import { isValueValid, isString, getOptInUser } from './datatypes'
 import { compressData } from './encoder'
 import { addToURL, getURLParam } from './url'
@@ -178,9 +178,10 @@ export default class RequestDispatcher {
   /**
    * @param {object} lockOpts - { eventKey, rn, ownReqN, isOptIn, optInUser, isLiveSend, isReplay, unbacked, retryAttempt, tries, identity }
    * identity: { gcookie, arp } recorded when a live send or replay is dispatched; used if the user switches before it is sent
+   * @param {boolean} waitForLock - true: queue until the lock is free; false: only take it if it is free now
    */
-  sendWithLock (url, skipARP, sendOULFlag, evtName, lockOpts = {}) {
-    const { eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, unbacked = false, retryAttempt = 0, tries = 1 } = lockOpts
+  sendWithLock (url, skipARP, sendOULFlag, evtName, lockOpts = {}, waitForLock = false) {
+    const { eventKey, rn, isOptIn = false, optInUser, isLiveSend = false, unbacked = false, tries = 1 } = lockOpts
     // Retries carry the identity already recorded, so record only on the first dispatch
     if ((isLiveSend || lockOpts.isReplay) && !lockOpts.identity) {
       lockOpts = { ...lockOpts, identity: this.#recordIdentity(skipARP, sendOULFlag) }
@@ -198,7 +199,7 @@ export default class RequestDispatcher {
     // is never sent under the next user. (Muted requests never get here: saveAndFireRequest
     // returns before sending.)
     if (isLiveSend) {
-      if (this.#dropRequestDueToOptOut(isOptIn, optInUser)) {
+      if (this.#dropRequestDueToOptOut(url, isOptIn, optInUser)) {
         this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
         this.logger.debug('req dropped due to optout cookie: ' + this.device.gcookie)
         return
@@ -211,8 +212,13 @@ export default class RequestDispatcher {
     }
 
     let callbackRan = false
-    navigator.locks.request(lockName, { ifAvailable: true }, async (lock) => {
+    navigator.locks.request(lockName, { ifAvailable: !waitForLock }, async (lock) => {
       callbackRan = true
+      if (waitForLock) {
+        // The previous holder may have just removed this event from the backup, and localStorage changes
+        // take a moment to reach other tabs. Checked too soon, the event looks undelivered and is sent twice.
+        await new Promise((resolve) => setTimeout(resolve, LOCK_HANDOVER_DELAY_MS))
+      }
       // The app may have gone offline since the pass picked this up: leave it in the backup for the next pass
       if (lockOpts.isReplay && this.instanceManager.state.offline) {
         this.logger.debug('Offline, leaving replay in backup: ' + eventKey)
@@ -224,9 +230,10 @@ export default class RequestDispatcher {
         return
       }
       if (!lock) {
-        // Holder may close before acking; retry so this tab can take over if the backup survives
-        this.logger.debug('Lock not available, retrying later: ' + eventKey)
-        this.#scheduleRetry(url, retryAttempt, (nextAttempt) => this.sendWithLock(url, skipARP, sendOULFlag, evtName, { ...lockOpts, isLiveSend: false, retryAttempt: nextAttempt }))
+        // Another tab is sending this event. Queue for the lock: the browser grants it as soon as that tab
+        // finishes or closes, and the backup check below then sends the event only if it wasn't delivered.
+        this.logger.debug('Lock not available, waiting for it: ' + eventKey)
+        this.sendWithLock(url, skipARP, sendOULFlag, evtName, { ...lockOpts, isLiveSend: false }, true)
         return
       }
 
@@ -347,7 +354,7 @@ export default class RequestDispatcher {
       return Promise.resolve()
     }
 
-    if (this.#dropRequestDueToOptOut(isOptIn, optInUser, gcookie)) {
+    if (this.#dropRequestDueToOptOut(url, isOptIn, optInUser, gcookie)) {
       const rn = parseInt(getURLParam(url, 'rn'))
       this.instanceManager.storage.removeBackup(rn, this.logger, eventKey)
       this.logger.debug('req dropped due to optout cookie: ' + gcookie)
@@ -480,7 +487,7 @@ export default class RequestDispatcher {
   }
 
   // gcookie: the one this attempt is sent with
-  #dropRequestDueToOptOut (isOptIn = false, optInUser, gcookie = this.device.gcookie) {
+  #dropRequestDueToOptOut (url, isOptIn = false, optInUser, gcookie = this.device.gcookie) {
     if (this.instanceManager.state.isOptInRequest || !isValueValid(gcookie) || !isString(gcookie)) {
       this.instanceManager.state.isOptInRequest = false
       return false
@@ -489,6 +496,11 @@ export default class RequestDispatcher {
     // It bypasses opt-out only for the user who opted in, with or without the ':OO' suffix: the app
     // may have switched to another user since the request was made.
     if (isOptIn && isValueValid(optInUser) && getOptInUser(gcookie) === optInUser) {
+      return false
+    }
+    // Never drop an opt-out: the server may still have the user opted in (e.g. an opt-in is in flight,
+    // or its response was ignored after a reload) even though the gcookie here ends in ':OO'
+    if (getURLParam(url, OPTOUT_KEY) === 'true') {
       return false
     }
     return gcookie.slice(-3) === OPTOUT_COOKIE_ENDSWITH

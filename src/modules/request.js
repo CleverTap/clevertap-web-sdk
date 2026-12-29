@@ -71,6 +71,12 @@ export default class RequestManager {
  * @param {boolean} oulOnly - If true, process only OUL requests. If false, process all backup requests.
  */
   processBackupEvents (oulOnly = false) {
+    // Nothing can be sent while offline, so don't use up this page's one replay: setOffline(false) runs it
+    if (this.#instanceManager.state.offline) {
+      this.#logger.debug('Offline, backup events will be processed once online')
+      return
+    }
+
     const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true)
     if (typeof backupMap === 'undefined' || backupMap === null) {
       return
@@ -233,6 +239,24 @@ export default class RequestManager {
         data.dsync = true
       }
     }
+  }
+
+  /**
+   * Called when the current user opts out: removes their queued opt-ins, which would otherwise be
+   * replayed later and opt them back in. Other users' opt-ins are left alone.
+   */
+  cancelQueuedOptIns () {
+    const user = getOptInUser(this.#device.gcookie)
+    if (!user) {
+      return
+    }
+    const backupMap = this.#instanceManager.storage.readFromLSorCookie(LCOOKIE_NAME, true) || {}
+    Object.keys(backupMap).forEach((rn) => {
+      const entry = backupMap[rn]
+      if (entry && entry.isOptIn && entry.og === user) {
+        this.#instanceManager.storage.removeBackup(rn, this.#logger, entry.eid)
+      }
+    })
   }
 
   // saves url to backup cache and fires the request

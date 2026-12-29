@@ -1,5 +1,5 @@
 import 'regenerator-runtime/runtime'
-import { ARP_COOKIE, CT_EIT_FALLBACK, INITIAL_RETRY_DELAY_MS, LCOOKIE_NAME, MAX_RETRY_DELAY_MS, MAX_TRIES, MUTE_EXPIRY_KEY, OPTOUT_COOKIE_ENDSWITH, WZRK_FETCH } from '../../../src/util/constants'
+import { ARP_COOKIE, CT_EIT_FALLBACK, INITIAL_RETRY_DELAY_MS, LCOOKIE_NAME, LOCK_HANDOVER_DELAY_MS, MAX_RETRY_DELAY_MS, MAX_TRIES, MUTE_EXPIRY_KEY, OPTOUT_COOKIE_ENDSWITH, WZRK_FETCH } from '../../../src/util/constants'
 import { compressData } from '../../../src/util/encoder'
 import RequestDispatcher from '../../../src/util/requestDispatcher'
 import { addToURL, getURLParam } from '../../../src/util/url'
@@ -125,6 +125,31 @@ describe('util/requestDispatcher', function () {
         dispatcher.sendWithLock('optin-request', true, false, 'evt', { eventKey: 'eid-123', rn: 1, isOptIn: true, optInUser: 'guid-A' })
 
         expect(wasDropped()).toBe(true)
+      })
+
+      describe('opt-out requests under an opted-out user', () => {
+        const { getURLParam: realGetURLParam } = jest.requireActual('../../../src/util/url')
+
+        beforeEach(() => {
+          getURLParam.mockImplementation(realGetURLParam)
+          dispatcher.device = { gcookie: 'guid-A' + OPTOUT_COOKIE_ENDSWITH }
+        })
+
+        afterEach(() => getURLParam.mockReset())
+
+        test.each([['live', { isLiveSend: true }], ['replayed', { isReplay: true }]])('should send a %s opt-out', (_, opts) => {
+          dispatcher.sendWithLock('http://x.com?t=96&optOut=true&rn=1', false, false, undefined, { eventKey: 'eid-out', rn: 1, ownReqN: 1, unbacked: true, ...opts })
+
+          expect(wasDropped()).toBe(false)
+          expect(mockInstanceManager.storage.removeBackup).not.toHaveBeenCalled()
+          expect(addToURL).toHaveBeenCalledWith(expect.any(String), 'gc', 'guid-A' + OPTOUT_COOKIE_ENDSWITH)
+        })
+
+        test.each([['an event', ''], ['an opt-in with no owner', '&optOut=false']])('should still drop %s', (_, param) => {
+          dispatcher.sendWithLock('http://x.com?t=96' + param + '&rn=1', false, false, undefined, { eventKey: 'eid-ev', rn: 1, ownReqN: 1, isLiveSend: true })
+
+          expect(wasDropped()).toBe(true)
+        })
       })
 
       test('should drop an opt-in with no recorded owner under an opted-out user', () => {
@@ -281,27 +306,39 @@ describe('util/requestDispatcher', function () {
         expect(mockInstanceManager.storage.readFromLSorCookie).toHaveBeenCalledWith(MUTE_EXPIRY_KEY)
       })
 
-      test('should retry a busy lock and stop once the holder has delivered the event', () => {
+      test('should wait for a busy lock and stop once the holder has delivered the event', async () => {
         navigator.locks.request.mockImplementationOnce((name, opts, onGrant) => onGrant(null))
 
         dispatcher.sendWithLock('replay', false, false, 'evt', { eventKey: 'eid-5', rn: 5 })
-        expect(navigator.locks.request).toHaveBeenCalledTimes(1)
-
-        jest.advanceTimersByTime(INITIAL_RETRY_DELAY_MS)
+        jest.advanceTimersByTime(LOCK_HANDOVER_DELAY_MS)
+        await flushPromises()
 
         expect(navigator.locks.request).toHaveBeenCalledTimes(2)
         expect(dispatcher.logger.debug).toHaveBeenCalledWith('Backup entry gone after lock acquire, skipping: 5')
         expect(mockInstanceManager.storage.readFromLSorCookie).not.toHaveBeenCalledWith(MUTE_EXPIRY_KEY)
       })
 
-      test('should retry a busy lock and take over when the holder dies before acking', () => {
+      test('should wait for a busy lock and take over when the holder dies before acking', async () => {
         mockInstanceManager.storage.readFromLSorCookie.mockImplementation((key) => key === LCOOKIE_NAME ? { 5: { q: 'replay' } } : null)
-        navigator.locks.request.mockImplementationOnce((name, opts, onGrant) => onGrant(null))
+        let grantWhenFree
+        navigator.locks.request
+          .mockImplementationOnce((name, opts, onGrant) => onGrant(null))
+          .mockImplementationOnce((name, opts, onGrant) => new Promise((resolve) => { grantWhenFree = () => resolve(onGrant({ name })) }))
 
         dispatcher.sendWithLock('replay', false, false, 'evt', { eventKey: 'eid-6', rn: 5 })
-        expect(mockInstanceManager.storage.readFromLSorCookie).not.toHaveBeenCalledWith(MUTE_EXPIRY_KEY)
 
-        jest.advanceTimersByTime(INITIAL_RETRY_DELAY_MS)
+        expect(navigator.locks.request.mock.calls.map(([, opts]) => opts.ifAvailable)).toEqual([true, false])
+        // Nothing is sent, and no timer is running, while the other tab holds the lock
+        expect(mockInstanceManager.storage.readFromLSorCookie).not.toHaveBeenCalledWith(MUTE_EXPIRY_KEY)
+        expect(jest.getTimerCount()).toBe(0)
+
+        grantWhenFree()
+        await flushPromises()
+        // The backup is not checked until the other tab's changes have had time to arrive
+        expect(mockInstanceManager.storage.readFromLSorCookie).not.toHaveBeenCalled()
+
+        jest.advanceTimersByTime(LOCK_HANDOVER_DELAY_MS)
+        await flushPromises()
 
         expect(navigator.locks.request).toHaveBeenCalledTimes(2)
         expect(mockInstanceManager.storage.readFromLSorCookie).toHaveBeenCalledWith(MUTE_EXPIRY_KEY)

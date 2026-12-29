@@ -83,6 +83,8 @@ export const ENABLE_TV_CONTROLS = 'WZRK_TV_CONTROLS'
 export const ENCRYPTION_KEY_NAME = 'WZRK_ENCRYPTION_KEY'
 export const INITIAL_RETRY_DELAY_MS = 1000
 export const MAX_RETRY_DELAY_MS = 30 * 60 * 1000 // 30 minutes
+// Pause after waiting for another tab's event lock, so its localStorage changes reach this tab
+export const LOCK_HANDOVER_DELAY_MS = 100
 
 // Storage migration (unprefixed default-account keys -> `KEY:{accountId}`).
 // Stored un-prefixed. Present only while a migration is in progress.

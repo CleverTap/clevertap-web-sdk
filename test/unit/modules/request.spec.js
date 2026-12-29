@@ -241,6 +241,21 @@ describe('modules/request', function () {
       expect(requestManager.processingBackup).toBe(true) // left untouched, previous run still owns it
     })
 
+    test('should not use up the replay while offline', () => {
+      mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({ 1: { q: 'foo=bar', ts: freshTs() } })
+      mockInstanceManager.state.offline = true
+
+      requestManager.processBackupEvents()
+
+      expect(mockDispatcher.sendWithLock).not.toHaveBeenCalled()
+      expect(requestManager.processedBackup).toBe(false)
+
+      mockInstanceManager.state.offline = false
+      requestManager.processBackupEvents()
+
+      expect(mockDispatcher.sendWithLock).toHaveBeenCalledTimes(1)
+    })
+
     test('should skip processing when backup events are already processed', () => {
       mockInstanceManager.storage.readFromLSorCookie.mockReturnValue({ 1: { q: 'foo=bar', ts: freshTs() } })
       requestManager.processedBackup = true
@@ -564,6 +579,39 @@ describe('modules/request', function () {
 
       expect(navigator.locks.query).toHaveBeenCalled()
       expect(built.mockDispatcher.sendWithLock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('cancelQueuedOptIns', () => {
+    const queue = {
+      1: { q: 'opt-in', eid: 'e1', isOptIn: true, og: 'userA' },
+      2: { q: 'event', eid: 'e2' },
+      3: { q: 'other user opt-in', eid: 'e3', isOptIn: true, og: 'userB' },
+      4: { q: 'opt-in again', eid: 'e4', isOptIn: true, og: 'userA' }
+    }
+
+    const cancelFor = (gcookie, backupMap) => {
+      const built = buildRequestManager({ gcookie })
+      const { storage } = built.mockInstanceManager
+      storage.readFromLSorCookie.mockReturnValue(backupMap)
+      built.requestManager.cancelQueuedOptIns()
+      return storage.removeBackup.mock.calls.map(([rn, , eid]) => [rn, eid])
+    }
+
+    test('removes only the current user\'s opt-ins', () => {
+      expect(cancelFor('userA', queue)).toEqual([['1', 'e1'], ['4', 'e4']])
+    })
+
+    test('matches the user when their gcookie is still opted out', () => {
+      expect(cancelFor('userA' + OPTOUT_COOKIE_ENDSWITH, queue)).toEqual([['1', 'e1'], ['4', 'e4']])
+    })
+
+    test('removes nothing when there is no gcookie', () => {
+      expect(cancelFor(null, { 1: { q: 'opt-in', eid: 'e1', isOptIn: true } })).toEqual([])
+    })
+
+    test('does nothing when the queue is empty', () => {
+      expect(cancelFor('userA', null)).toEqual([])
     })
   })
 
