@@ -77,6 +77,12 @@ export class CTWebPopupImageOnly extends HTMLElement {
       this.popup.addEventListener('load', this.updateImageAndContainerWidth())
       this.resizeObserver = new ResizeObserver(() => this.handleResize(this.popup, this.container))
       this.resizeObserver.observe(this.popup)
+      // Without its image the popup stays hidden and can not be closed. It is removed,
+      // otherwise it counts as showing and blocks the next copy of the campaign.
+      this.popup.addEventListener('error', () => {
+        this.resizeObserver.unobserve(this.popup)
+        this.closest('#wzrkImageOnlyDiv')?.remove()
+      })
 
       const closeFn = () => {
         const campaignId = this.target.wzrk_id.split('_')[0]

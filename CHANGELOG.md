@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 - Visual Editor edit and preview keep the page's hash route, so hash-routed sites open on the right page.
 - Visual Editor server errors are now shown for previews too, with clearer messages.
 - Fixed Web Popup preview stopping SDK initialisation when the page has no referrer.
+- Fixed a web popup being shown and counted multiple times when the same campaign is received again before the user sees it.
 
 ## [3.3.1] 24th November 2026
 - Added server-side session support for Visual Editor (auth via signed handle; save/preview via LC APIs).
