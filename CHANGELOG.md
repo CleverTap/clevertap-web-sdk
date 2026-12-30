@@ -1,6 +1,12 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [3.4.1] 30th December 2026
+- Added on-click modes for Picture-in-Picture (PiP) Web Popups: show controls, trigger the redirection action, or expand the window.
+- Added an option to close PiP Web Popups when the page URL changes.
+- Fixed PiP Web Popups following the cursor after a drag is released outside the window.
+- Fixed the Run JS action not working in PiP Web Popups created from the dashboard.
+
 ## [3.4.0] 29th December 2026
 - Visual Editor now runs only in server-session mode (`ctBuilderV2`, `ctPreviewV2`); the legacy `ctBuilder`, `ctBuilderPreview` and `ctBuilderSDKCheck` modes are removed. Requires the matching dashboard release.
 - Custom HTML and Web Popup previews now exchange messages only with the window that opened them: a CleverTap dashboard, or for Web Popup previews also the site itself.

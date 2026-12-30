@@ -27,9 +27,10 @@ describe('visualBuilder/serverSession', () => {
       expect(encodeSdkVersion('2.5.2')).toBe(20502)
     })
 
-    test('3.4.0 meets the LC minimum of 30400', () => {
+    test('the package version meets the LC minimum of 30400', () => {
       expect(encodeSdkVersion('3.4.0')).toBe(30400)
-      expect(require('../../../../package.json').version).toBe('3.4.0')
+      const { version } = require('../../../../package.json')
+      expect(encodeSdkVersion(version)).toBeGreaterThanOrEqual(30400)
     })
 
     test('returns 0 for invalid input', () => {
