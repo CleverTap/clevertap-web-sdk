@@ -13,6 +13,7 @@ import {
   PIP_DRAG_THRESHOLD_PX,
   PIP_EXPAND_RUNTIME_CSS,
   PIP_ON_TAP_CONTROLS,
+  PIP_ON_TAP_EXPAND,
   PIP_ON_TAP_REDIRECT,
   PIP_REVEAL_FALLBACK_MS,
   PIP_TEMPLATE_ENTRANCE_ANIMATION_NAME,
@@ -171,6 +172,7 @@ export class CTWebPopupPIP extends HTMLElement {
       this.applyPopupTitle(popup)
       this.syncPipPlayButtonIcon()
       this.syncPipMuteButtonIcon()
+      this.applyPipOnTapState()
     }
 
     getPipFallbackWidthPx () {
@@ -357,30 +359,41 @@ export class CTWebPopupPIP extends HTMLElement {
       })
     }
 
-    /** CTA is only on `#ct-pip-open-new`; media must not capture clicks (overrides template CSS). */
-    disablePipMediaClickTargeting () {
+    /**
+     * The template keeps the redirect and expand icons for SDKs without `onTap`, so hide
+     * the one the media click replaces. Expand returns as the collapse button once expanded.
+     * Inline styles override the template CSS.
+     */
+    applyPipOnTapState () {
+      const onTap = getPipOnTap(this.getPipDisplayConfig())
+      const canExpand = onTap === PIP_ON_TAP_EXPAND && !this._pipExpanded
+      const isRedirect = onTap === PIP_ON_TAP_REDIRECT
       this.forEachVideo((el) => {
-        if (!el) return
-        el.style.setProperty('pointer-events', 'none', 'important')
+        const pointerEvents = onTap === PIP_ON_TAP_CONTROLS ? 'none' : 'auto'
+        el.style.setProperty('pointer-events', pointerEvents, 'important')
+        el.style.cursor = isRedirect || canExpand ? 'pointer' : ''
       })
+      if (this.openNewTabBtn) {
+        this.openNewTabBtn.style.display = isRedirect ? 'none' : ''
+      }
+      if (this.expandControlBtn) {
+        this.expandControlBtn.style.display = canExpand ? 'none' : ''
+      }
     }
 
     /**
      * `controls` keeps media inert. `redirect` runs `onClick`. `expand` grows the window
-     * and does not navigate, including on a second click.
+     * and does not navigate, including on a second click. The mode is read on each click
+     * because desktop and mobile can differ and the viewport can cross the breakpoint.
      */
     setupPipOnTap () {
-      const onTap = getPipOnTap(this.getPipDisplayConfig())
-      if (onTap === PIP_ON_TAP_CONTROLS) {
-        this.disablePipMediaClickTargeting()
-        return
-      }
-      const seen = new Set()
-      this.forEachVideo((el) => {
-        if (!el || seen.has(el)) return
-        seen.add(el)
-        el.style.setProperty('pointer-events', 'auto', 'important')
+      new Set([this.mediaDesktop, this.mediaMobile]).forEach((el) => {
+        if (!el) return
+        // Native image drag cancels the pointer stream that moves the PiP.
+        el.setAttribute('draggable', 'false')
         el.addEventListener('click', (e) => {
+          const onTap = getPipOnTap(this.getPipDisplayConfig())
+          if (onTap === PIP_ON_TAP_CONTROLS) return
           e.preventDefault()
           e.stopPropagation()
           if (onTap === PIP_ON_TAP_REDIRECT) {
@@ -390,6 +403,7 @@ export class CTWebPopupPIP extends HTMLElement {
           this.setPipExpanded(true)
         })
       })
+      this.applyPipOnTapState()
     }
 
     setupPipPageSwitch () {
@@ -434,6 +448,7 @@ export class CTWebPopupPIP extends HTMLElement {
         })
         this.handleResize(this.getActiveMedia(), this.container)
       }
+      this.applyPipOnTapState()
       this.updatePipExpandButtonIcon()
     }
 
@@ -622,7 +637,7 @@ export class CTWebPopupPIP extends HTMLElement {
       }
 
       const onPointerDown = (e) => {
-        if (this._pipExpanded) return
+        if (this._pipExpanded || dragging || e.isPrimary === false) return
         if (e.pointerType === 'mouse' && e.button !== 0) return
         if (e.target.closest(PIP_DRAG_CONTROL_SELECTOR)) return
 
@@ -632,8 +647,25 @@ export class CTWebPopupPIP extends HTMLElement {
         dragging = false
       }
 
+      const endDrag = (e) => {
+        if (this._pipDragPointerId == null || e.pointerId !== this._pipDragPointerId) {
+          return
+        }
+        this._pipDragPointerId = null
+        if (!dragging) return
+        dragging = false
+        try {
+          this.container.releasePointerCapture(e.pointerId)
+        } catch (_err) {}
+        this.snapPipContainerToAnchor()
+      }
+
       const onPointerMove = (e) => {
         if (this._pipDragPointerId == null || e.pointerId !== this._pipDragPointerId) {
+          return
+        }
+        if (e.buttons === 0) {
+          endDrag(e)
           return
         }
         if (!dragging) {
@@ -652,23 +684,12 @@ export class CTWebPopupPIP extends HTMLElement {
         this.container.style.top = `${top}px`
       }
 
-      const endDrag = (e) => {
-        if (this._pipDragPointerId == null || e.pointerId !== this._pipDragPointerId) {
-          return
-        }
-        this._pipDragPointerId = null
-        if (!dragging) return
-        dragging = false
-        try {
-          this.container.releasePointerCapture(e.pointerId)
-        } catch (_err) {}
-        this.snapPipContainerToAnchor()
-      }
-
       this.container.addEventListener('pointerdown', onPointerDown, { signal })
-      this.container.addEventListener('pointermove', onPointerMove, { signal })
-      this.container.addEventListener('pointerup', endDrag, { signal })
-      this.container.addEventListener('pointercancel', endDrag, { signal })
+      // On window, so a fast move or a release outside the PiP before capture is not missed.
+      const windowOptions = { signal, capture: true }
+      window.addEventListener('pointermove', onPointerMove, windowOptions)
+      window.addEventListener('pointerup', endDrag, windowOptions)
+      window.addEventListener('pointercancel', endDrag, windowOptions)
     }
 
     renderPIPPopup () {
