@@ -1,4 +1,7 @@
 import CleverTap from './clevertap'
+import { updateCookieAttributes } from './util/storageMigration'
+
+updateCookieAttributes()
 
 // Read the pre-config before overwriting window.clevertap
 const preConfig = window.clevertap

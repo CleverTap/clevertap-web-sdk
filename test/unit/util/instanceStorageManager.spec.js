@@ -1,13 +1,61 @@
 import InstanceStorageManager from '../../../src/util/instanceStorageManager'
 import InstanceManager from '../../../src/util/instanceManager'
 import { Encryption } from '../../../src/modules/security/Encryption'
-import { BLOCK_REQUEST_COOKIE, GCOOKIE_NAME, META_COOKIE, SCOOKIE_PREFIX } from '../../../src/util/constants'
+import { BLOCK_REQUEST_COOKIE, GCOOKIE_NAME, ISOLATE_COOKIE, LRU_CACHE, META_COOKIE, SCOOKIE_PREFIX } from '../../../src/util/constants'
 import { clearAllStorage } from './storageTestUtils'
 
 const createStorage = (accountId, isDefault = false) => new InstanceStorageManager(accountId, isDefault, new Encryption())
 
 describe('util/instanceStorageManager', () => {
   beforeEach(clearAllStorage)
+
+  describe('cookie attributes', () => {
+    let cookieSetter
+
+    beforeEach(() => {
+      cookieSetter = jest.spyOn(document, 'cookie', 'set')
+    })
+
+    afterEach(() => {
+      cookieSetter.mockRestore()
+    })
+
+    const written = () => cookieSetter.mock.calls.map(([cookie]) => cookie)
+      .filter(cookie => !cookie.includes('01 Jan 1970'))
+
+    test('createCookie adds SameSite=Strict and Secure', () => {
+      createStorage('ACC-1').createCookie('foo', 'bar', 0, window.location.hostname)
+      expect(written()).toEqual(['foo:ACC-1=bar; domain=www.example.com; path=/; SameSite=Strict; Secure'])
+    })
+
+    test.each([GCOOKIE_NAME, SCOOKIE_PREFIX, LRU_CACHE])('%s and its domain probes have the attributes', (name) => {
+      createStorage('ACC-1').createBroadCookie(name, 'value', 60, window.location.hostname)
+      // the cookie exists now, so a new page probes the domain with test_ cookies
+      createStorage('ACC-1').createBroadCookie(name, 'value', 60, window.location.hostname)
+
+      expect(written().some(cookie => cookie.startsWith('test_' + name))).toBe(true)
+      written().forEach(cookie => expect(cookie).toMatch(/; path=\/; SameSite=Strict; Secure$/))
+    })
+
+    test('domainSpecification and isolateSubdomain cookies have the attributes', () => {
+      createStorage('ACC-1').createBroadCookie(GCOOKIE_NAME, 'guid', 60, window.location.hostname, 2)
+      const isolated = createStorage('ACC-2')
+      isolated.saveToLSorCookie(ISOLATE_COOKIE, true)
+      isolated.createBroadCookie(GCOOKIE_NAME, 'guid', 60, window.location.hostname)
+
+      expect(written()).toHaveLength(2)
+      expect(written()[0]).toMatch(/; domain=\.example\.com; path=\/; SameSite=Strict; Secure$/)
+      expect(written()[1]).toMatch(/; domain=www\.example\.com; path=\/; SameSite=Strict; Secure$/)
+    })
+
+    test('a cookie with the attributes can be removed', () => {
+      const storage = createStorage('ACC-1')
+      storage.createCookie('foo', 'bar', 60, window.location.hostname)
+      expect(storage.readCookie('foo')).toBe('bar')
+      storage.removeCookie('foo', window.location.hostname)
+      expect(storage.readCookie('foo')).toBeNull()
+    })
+  })
 
   describe('key scoping', () => {
     test('default instance stores keys as KEY:{accountId} (no bare keys)', () => {

@@ -1,4 +1,5 @@
 import {
+  COOKIE_ATTRIBUTES,
   GCOOKIE_NAME,
   META_COOKIE,
   KCOOKIE_NAME,
@@ -194,7 +195,7 @@ export default class InstanceStorageManager {
 
     value = encodeURIComponent(value)
 
-    document.cookie = scoped + '=' + value + expires + domainStr + '; path=/'
+    document.cookie = scoped + '=' + value + expires + domainStr + '; path=/' + COOKIE_ATTRIBUTES
   }
 
   readCookie (name) {

@@ -1,6 +1,10 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [3.4.1] 31st December 2026
+- All cookies written by the SDK now have the `Secure` and `SameSite=Strict` attributes. Cookies are no longer stored on `http` pages.
+- Existing SDK cookies are updated once with these attributes when the SDK loads. Upgrade the SDK on all subdomains, because older versions keep writing cookies without them.
+
 ## [3.4.0] 29th December 2026
 - Visual Editor now runs only in server-session mode (`ctBuilderV2`, `ctPreviewV2`); the legacy `ctBuilder`, `ctBuilderPreview` and `ctBuilderSDKCheck` modes are removed. Requires the matching dashboard release.
 - Custom HTML and Web Popup previews now exchange messages only with the window that opened them: a CleverTap dashboard, or for Web Popup previews also the site itself.

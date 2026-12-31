@@ -6,10 +6,14 @@ import {
   ACCOUNTS_REGISTRY,
   CAMP_COOKIE_G,
   CAMP_COOKIE_NAME,
+  COOKIE_EXPIRY,
+  COOKIE_VERSION,
+  COOKIE_VERSION_KEY,
   GCOOKIE_NAME,
   LRU_CACHE,
   MUTE_EXPIRY_KEY,
   PR_COOKIE,
+  SCOOKIE_EXP_TIME_IN_SECS,
   SCOOKIE_PREFIX,
   STORAGE_MIGRATION_FLAG
 } from '../../../src/util/constants'
@@ -22,7 +26,8 @@ import {
   registerActiveAccount,
   removeAccounts,
   snapshotCookieNames,
-  syncActiveAccounts
+  syncActiveAccounts,
+  updateCookieAttributes
 } from '../../../src/util/storageMigration'
 
 const SK1 = 'TEST-ACC-AAA'
@@ -707,6 +712,132 @@ describe('util/storageMigration', () => {
       }
       expect(cookieNames()).not.toContain(sk(SK1, GCOOKIE_NAME))
       expect(cookieNames()).not.toContain(sk(EU1, GCOOKIE_NAME))
+    })
+  })
+
+  describe('updateCookieAttributes', () => {
+    const HOST = 'www.example.com'
+    const EXPIRED = '01 Jan 1970'
+    let cookieSetter
+
+    const writes = (name) => cookieSetter.mock.calls.map(([cookie]) => cookie)
+      .filter(cookie => cookie.startsWith(name + '='))
+    const lastWrite = (name, domain) => writes(name).filter(cookie => cookie.includes('domain=' + domain + ';')).pop()
+    const valuesOf = (name) => document.cookie.split('; ').filter(cookie => cookie.startsWith(name + '='))
+      .map(cookie => cookie.slice(name.length + 1))
+    const lifetime = (cookie) => (new Date(cookie.match(/expires=([^;]+)/)[1]) - Date.now()) / 1000
+
+    const seed = (name, value, domain = BROAD_DOMAIN) => setCookie(name, value, domain)
+
+    beforeEach(() => {
+      cookieSetter = jest.spyOn(document, 'cookie', 'set')
+    })
+
+    afterEach(() => {
+      cookieSetter.mockRestore()
+      snapshotCookieNames().forEach(name => [HOST, BROAD_DOMAIN].forEach(domain => {
+        document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:01 GMT; path=/; domain=' + domain
+      }))
+    })
+
+    test.each([
+      ['WZRK_G of any account', sk(SK1, GCOOKIE_NAME)],
+      ['WZRK_X of any account', sk(SK1, LRU_CACHE)],
+      ['plain WZRK_G (before v3.2.0)', GCOOKIE_NAME],
+      ['{accountId}:WZRK_G (v3.2.x)', pk(SK1, GCOOKIE_NAME)],
+      ['session cookie', SCOOKIE_PREFIX + '_' + SK1 + ':' + SK1],
+      ['another SDK cookie', sk(SK1, PR_COOKIE)]
+    ])('rewrites %s with the same value', (_, name) => {
+      seed(name, 'a%22b%3D')
+      updateCookieAttributes()
+      expect(lastWrite(name, BROAD_DOMAIN)).toMatch(/; SameSite=Strict; Secure$/)
+      expect(valuesOf(name)).toEqual(['a%22b%3D'])
+    })
+
+    test('keeps the domain: host cookies stay on the host', () => {
+      const name = sk(SK1, GCOOKIE_NAME)
+      seed(name, 'guid', HOST)
+      updateCookieAttributes()
+      expect(lastWrite(name, HOST)).toMatch(/; SameSite=Strict; Secure$/)
+      expect(lastWrite(name, BROAD_DOMAIN)).toContain(EXPIRED)
+      expect(valuesOf(name)).toEqual(['guid'])
+    })
+
+    test('keeps both values when the name exists on two domains', () => {
+      const name = sk(SK1, GCOOKIE_NAME)
+      seed(name, 'host-guid', HOST)
+      seed(name, 'broad-guid', BROAD_DOMAIN)
+      updateCookieAttributes()
+      expect(lastWrite(name, HOST)).toMatch(/=host-guid;.*; SameSite=Strict; Secure$/)
+      expect(lastWrite(name, BROAD_DOMAIN)).toMatch(/=broad-guid;.*; SameSite=Strict; Secure$/)
+      expect(valuesOf(name).sort()).toEqual(['broad-guid', 'host-guid'])
+    })
+
+    test('uses the lifetime of each cookie, and a session cookie by default', () => {
+      seed(sk(SK1, GCOOKIE_NAME), 'guid')
+      seed(sk(SK1, SCOOKIE_PREFIX), 'session')
+      seed(sk(SK1, PR_COOKIE), 'profile')
+      seed(ACCOUNTS_REGISTRY, 'accounts')
+      seed(sk(SK1, LRU_CACHE), 'logins')
+      updateCookieAttributes()
+      expect(lifetime(lastWrite(sk(SK1, LRU_CACHE), BROAD_DOMAIN))).toBeGreaterThan(COOKIE_EXPIRY - 60)
+      expect(lastWrite(ACCOUNTS_REGISTRY, BROAD_DOMAIN)).not.toContain('expires')
+      expect(lifetime(lastWrite(sk(SK1, GCOOKIE_NAME), BROAD_DOMAIN))).toBeGreaterThan(COOKIE_EXPIRY - 60)
+      expect(lifetime(lastWrite(sk(SK1, SCOOKIE_PREFIX), BROAD_DOMAIN))).toBeLessThanOrEqual(SCOOKIE_EXP_TIME_IN_SECS)
+      expect(lastWrite(sk(SK1, PR_COOKIE), BROAD_DOMAIN)).not.toContain('expires')
+    })
+
+    test('does not touch cookies the SDK does not know', () => {
+      seed('WZRK_CUSTOM', '1')
+      seed('cart:' + SK1, '1')
+      cookieSetter.mockClear()
+      updateCookieAttributes()
+      expect(cookieSetter).not.toHaveBeenCalled()
+    })
+
+    test('runs only once, and again when the stored version is older', () => {
+      seed(GCOOKIE_NAME, 'guid')
+      updateCookieAttributes()
+      expect(localStorage.getItem(COOKIE_VERSION_KEY)).toBe(String(COOKIE_VERSION))
+
+      cookieSetter.mockClear()
+      updateCookieAttributes()
+      expect(cookieSetter).not.toHaveBeenCalled()
+
+      localStorage.setItem(COOKIE_VERSION_KEY, COOKIE_VERSION - 1)
+      updateCookieAttributes()
+      expect(cookieSetter).toHaveBeenCalled()
+    })
+
+    test('the version is kept when an account is removed', () => {
+      updateCookieAttributes()
+      removeAccounts([SK1], BROAD_DOMAIN)
+      expect(localStorage.getItem(COOKIE_VERSION_KEY)).toBe(String(COOKIE_VERSION))
+    })
+
+    test('does not throw when localStorage is full', () => {
+      seed(GCOOKIE_NAME, 'guid')
+      const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('QuotaExceededError')
+      })
+      try {
+        expect(updateCookieAttributes).not.toThrow()
+      } finally {
+        setItem.mockRestore()
+      }
+      expect(lastWrite(GCOOKIE_NAME, BROAD_DOMAIN)).toMatch(/; SameSite=Strict; Secure$/)
+    })
+
+    test('does nothing when localStorage is unavailable', () => {
+      seed(GCOOKIE_NAME, 'guid')
+      cookieSetter.mockClear()
+      disableLocalStorage()
+      try {
+        updateCookieAttributes()
+        expect(cookieSetter).not.toHaveBeenCalled()
+      } finally {
+        restoreLocalStorage()
+      }
     })
   })
 })

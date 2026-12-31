@@ -39,6 +39,10 @@ export const ARP_ENCODED_ZERO_ID = 'Zw=='
 export const EVT_PUSH = 'push'
 export const EVT_PING = 'ping'
 export const COOKIE_EXPIRY = 86400 * 365 // 1 Year in seconds
+export const COOKIE_ATTRIBUTES = '; SameSite=Strict; Secure'
+// Increase when COOKIE_ATTRIBUTES changes, so that existing cookies are rewritten once
+export const COOKIE_VERSION = 1
+export const COOKIE_VERSION_KEY = 'WZRK_COOKIE_VERSION'
 export const MAX_TRIES = 200 // API tries
 export const FIRST_PING_FREQ_IN_MILLIS = 2 * 60 * 1000 // 2 mins
 export const CONTINUOUS_PING_FREQ_IN_MILLIS = 5 * 60 * 1000 // 5 mins

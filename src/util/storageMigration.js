@@ -7,7 +7,10 @@ import {
   CAMP_COOKIE_G,
   CAMP_COOKIE_NAME,
   CHARGEDID_COOKIE_NAME,
+  COOKIE_ATTRIBUTES,
   COOKIE_EXPIRY,
+  COOKIE_VERSION,
+  COOKIE_VERSION_KEY,
   CT_EIT_FALLBACK,
   ENABLE_TV_CONTROLS,
   EV_COOKIE,
@@ -32,7 +35,8 @@ import {
   WEBINBOX_CONFIG,
   WEBPUSH_CONFIG,
   WEBPUSH_CONFIG_RECEIVED,
-  WEBPUSH_LS_KEY
+  WEBPUSH_LS_KEY,
+  WZRK_GEO
 } from './constants'
 import InstanceStorageManager from './instanceStorageManager'
 import { StorageManager } from './storage'
@@ -296,6 +300,73 @@ export const migratePrefixedStorage = (storage, accountId, logger) => {
     logger?.error('Storage migration interrupted: ' + e)
     return { migrated: false }
   }
+}
+
+const DEFAULT_COOKIE_LIFETIME = 0 // no expiry: lasts until the browser is closed
+const COOKIE_LIFETIMES = {
+  [GCOOKIE_NAME]: COOKIE_EXPIRY,
+  [LRU_CACHE]: COOKIE_EXPIRY,
+  [SCOOKIE_PREFIX]: SCOOKIE_EXP_TIME_IN_SECS
+}
+
+// Every key the SDK can store as a cookie: the per-account keys and the shared ones.
+const SDK_COOKIE_KEYS = new Set([...SDK_STORAGE_KEYS, ACCOUNTS_REGISTRY, STORAGE_MIGRATION_FLAG, WZRK_GEO])
+
+// Name formats: KEY, KEY:{accountId}, {accountId}:KEY, WZRK_S_{accountId}
+const sdkCookieKey = (name) => name.split(':')
+  .map(part => part.startsWith(SCOOKIE_PREFIX + '_') ? SCOOKIE_PREFIX : part)
+  .find(part => SDK_COOKIE_KEYS.has(part))
+
+const rawCookieValues = (name) => document.cookie.split(';')
+  .map(cookie => cookie.trim())
+  .filter(cookie => cookie.startsWith(name + '='))
+  .map(cookie => cookie.slice(name.length + 1))
+
+// JS cannot read a cookie's domain, so every possible one is tried: a write either replaces the
+// cookie, is rejected, or adds a copy, which is removed again.
+const rewriteCookie = (name, seconds) => {
+  const hostname = window.location.hostname
+  const expires = seconds ? '; expires=' + new Date(Date.now() + seconds * 1000).toUTCString() : ''
+  ;[hostname, ...parentDomains(hostname)].forEach(domain => {
+    const write = (value) => {
+      document.cookie = name + '=' + value + expires + '; domain=' + domain + '; path=/' + COOKIE_ATTRIBUTES
+    }
+    const before = rawCookieValues(name)
+    write(before[0])
+    const after = rawCookieValues(name)
+    if (after.length > before.length) {
+      StorageManager.removeCookie(name, domain, false)
+      return
+    }
+    // same name on several domains: this one had a different value, put it back
+    const replaced = before.find(value => {
+      const index = after.indexOf(value)
+      if (index !== -1) {
+        after.splice(index, 1)
+      }
+      return index === -1
+    })
+    if (replaced !== undefined) {
+      write(replaced)
+    }
+  })
+}
+
+// Adds COOKIE_ATTRIBUTES to the existing cookies of all accounts. JS cannot read a cookie's attributes,
+// so WZRK_COOKIE_VERSION records that it was done.
+export const updateCookieAttributes = () => {
+  try {
+    if (!isLocalStorageSupported() || Number(localStorage.getItem(COOKIE_VERSION_KEY)) >= COOKIE_VERSION) {
+      return
+    }
+    new Set(snapshotCookieNames()).forEach(name => {
+      const key = sdkCookieKey(name)
+      if (key) {
+        rewriteCookie(name, COOKIE_LIFETIMES[key] ?? DEFAULT_COOKIE_LIFETIME)
+      }
+    })
+    localStorage.setItem(COOKIE_VERSION_KEY, COOKIE_VERSION)
+  } catch (e) {} // storage blocked or full, must not stop the SDK
 }
 
 /**

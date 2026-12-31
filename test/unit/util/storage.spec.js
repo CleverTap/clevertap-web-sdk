@@ -115,6 +115,17 @@ describe('util/storage', function () {
       })
     })
 
+    describe('cookie attributes', () => {
+      test('createCookie adds SameSite=Strict and Secure', () => {
+        const cookieSetter = jest.spyOn(document, 'cookie', 'set')
+        StorageManager.createCookie('attr', 'v', 0, window.location.hostname, false)
+        expect(cookieSetter).toHaveBeenCalledWith('attr=v; domain=www.example.com; path=/; SameSite=Strict; Secure')
+        cookieSetter.mockRestore()
+        StorageManager.removeCookie('attr', window.location.hostname, false)
+        expect(StorageManager.readCookie('attr', false)).toBeNull()
+      })
+    })
+
     describe('save to LS or cookie', () => {
       let isLocalStorageSpy
       beforeEach(() => {

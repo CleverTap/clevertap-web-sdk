@@ -1,4 +1,5 @@
 import {
+  COOKIE_ATTRIBUTES,
   GCOOKIE_NAME,
   META_COOKIE,
   KCOOKIE_NAME,
@@ -112,7 +113,7 @@ export class StorageManager {
 
     value = encodeURIComponent(value)
 
-    document.cookie = name + '=' + value + expires + domainStr + '; path=/'
+    document.cookie = name + '=' + value + expires + domainStr + '; path=/' + COOKIE_ATTRIBUTES
   }
 
   static readCookie (name, prefixed = true) {
